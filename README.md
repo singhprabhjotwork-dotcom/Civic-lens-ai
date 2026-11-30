@@ -1,11 +1,68 @@
-<div align="center">
+# Civic Lens AI — Making Every Civic Voice Count
 
-<img width="1200" height="475" alt="GHBanner" src="https://github.com/user-attachments/assets/0aa67016-6eaf-458a-adb2-6e31a0763ed6" />
+Civic Lens AI is an end-to-end AI civic issue reporting, spatial deduplication, departmental SLA routing, audit tracking, and repair verification platform.
 
-  <h1>Built with AI Studio</h2>
+## 2-Minute Quickstart (Prototype Mode — Zero Cloud Accounts Required)
 
-  <p>The fastest path from prompt to production with Gemini.</p>
+1. Install dependencies:
+   ```bash
+   npm install
+   ```
+2. Optional: configure `ANTHROPIC_API_KEY` (and `MODEL`, e.g. `claude-3-5-sonnet-latest`) in `.env` for live vision triage and before/after verification. Without any API key, the platform runs completely end-to-end and falls back gracefully to manual category selection.
+3. Start the full application on port `3000`:
+   ```bash
+   make dev
+   ```
+   The prototype automatically initializes SQLite (`civic_lens.db`), seeds `Ward 7 - Metro Central` (4 departments, 7 role accounts, 25 realistic tickets across varied ages and SLA states), mounts all REST APIs, and serves the PWA frontend on `http://localhost:3000`.
 
-  <a href="https://aistudio.google.com/apps">Start building</a>
+## Architecture
 
-</div>
+```
++-------------------------------------------------------------------------+
+|                        PWA Frontend (React + Vite)                      |
+|  1. Overview   2. Citizen Dashboard   3. AI Studio   4. Complaint/SLA   |
+|  5. Civic Map  6. Complaint Tracking  7. Verification 8. Authority Ops  |
++-----------------------------------+-------------------------------------+
+                                    | REST + SSE + HttpOnly JWT Cookie
+                                    v
++-------------------------------------------------------------------------+
+|                  Prototype Runtime (Port 3000) / Pilot API              |
+|  - Node/Express + SQLite (or Python 3.12 FastAPI in apps/api)           |
+|  - Vision Adapter: Claude SDK (1 JSON retry) -> Manual fallback         |
+|  - Deduplication: 50m Haversine (or PostGIS ST_DWithin in Pilot)        |
+|  - Priority Score: severity*10 + reports*3 + sensitive*15 + overdue*20  |
+|  - Lifecycle: submitted -> assigned -> in_progress -> fixed ->          |
+|               citizen_verified | reopened (never auto-closed on AI)     |
+|  - Providers: Storage (Local/S3), OTP (Console/Twilio), Notify, WhatsApp|
++-----------------------------------+-------------------------------------+
+                                    |
+          +-------------------------+-------------------------+
+          v                                                   v
++-------------------+                               +-------------------+
+| SQLite / PostGIS  |                               | Celery + Redis    |
+| (civic_lens.db)   |                               | L1->L2->L3 Beat   |
++-------------------+                               +-------------------+
+```
+
+## Pilot Layer (`docker-compose --profile pilot up`)
+
+Switch `STORAGE_PROVIDER=s3`, `OTP_PROVIDER=twilio`, `NOTIFY_PROVIDER=sms|whatsapp`, and `DATABASE_URL=postgresql+psycopg://...` via `.env` and run:
+
+```bash
+make pilot
+```
+
+This launches:
+- `api`: FastAPI + SQLAlchemy 2.0 + Alembic (`apps/api`)
+- `postgres`: PostgreSQL 16 + PostGIS (`Geography(POINT, 4326)` for `ST_DWithin` 50m clustering)
+- `redis` + `worker` + `beat`: Celery periodic tasks (5-min overdue L1->L2->L3 escalation, deadline warnings, nightly scoreboard snapshot)
+- `web`: PWA shell & interactive Leaflet + Recharts views
+
+## Demo Phone OTP Accounts
+
+- Citizen: `+15550100402`
+- Field Officer: `+15550101001`
+- Senior Officer: `+15550102001`
+- Admin / Commissioner: `+15550109001`
+
+In console mode (`OTP_PROVIDER=console`), the 6-digit OTP code is printed to server logs and returned as a dev hint in the login dialog.
