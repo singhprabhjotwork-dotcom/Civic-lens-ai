@@ -389,17 +389,26 @@ function resolveBase64FromInput(params: {
   }
   if (params.samplePath && typeof params.samplePath === "string") {
     if (params.samplePath.startsWith("/src/assets/images/")) {
-      const safeRoot = path.resolve(__dirname, "src", "assets", "images");
-      const target = path.resolve(__dirname, params.samplePath.slice(1));
-      if (target.startsWith(safeRoot + path.sep) && fs.existsSync(target)) {
-        return {
-          base64: fs.readFileSync(target).toString("base64"),
-          mimeType: target.endsWith(".png") ? "image/png" : "image/jpeg",
-        };
+      const relPath = params.samplePath.slice(1);
+      const candidates = [
+        path.resolve(__dirname, relPath),
+        path.resolve(process.cwd(), relPath),
+        path.resolve(process.cwd(), "dist", relPath),
+      ];
+      for (const candidate of candidates) {
+        if (
+          candidate.endsWith(path.basename(relPath)) &&
+          fs.existsSync(candidate)
+        ) {
+          return {
+            base64: fs.readFileSync(candidate).toString("base64"),
+            mimeType: candidate.endsWith(".png") ? "image/png" : "image/jpeg",
+          };
+        }
       }
     }
     if (params.samplePath.startsWith("/uploads/")) {
-      const safeRoot = path.resolve(process.cwd(), CONFIG.uploadDir);
+      const safeRoot = path.resolve(CONFIG.uploadDir);
       const target = path.resolve(safeRoot, path.basename(params.samplePath));
       if (target.startsWith(safeRoot + path.sep) && fs.existsSync(target)) {
         return {
@@ -417,7 +426,7 @@ function resolveBase64FromInput(params: {
 // ============================================================================
 
 app.get("/uploads/:filename", (req: Request, res: Response) => {
-  const safeDir = path.resolve(process.cwd(), CONFIG.uploadDir);
+  const safeDir = path.resolve(CONFIG.uploadDir);
   const safeName = path.basename(String(req.params.filename || ""));
   const fullPath = path.resolve(safeDir, safeName);
   if (!fullPath.startsWith(safeDir + path.sep) || !fs.existsSync(fullPath)) {
@@ -1740,10 +1749,12 @@ app.post(
   }
 );
 
-// Periodic escalation check every 5 minutes (prototype counterpart to Celery beat)
-setInterval(() => {
-  runEscalationSweep("Periodic Escalation Beat");
-}, 5 * 60_000).unref();
+// Periodic escalation check every 5 minutes (disabled on serverless functions)
+if (!process.env.VERCEL) {
+  setInterval(() => {
+    runEscalationSweep("Periodic Escalation Beat");
+  }, 5 * 60_000).unref();
+}
 
 // ============================================================================
 // Public Department Scoreboard & Authority Analytics
@@ -2081,4 +2092,9 @@ async function startServer() {
   });
 }
 
-startServer();
+if (!process.env.VERCEL) {
+  startServer();
+}
+
+export { app };
+export default app;

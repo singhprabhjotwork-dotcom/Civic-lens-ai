@@ -66,3 +66,13 @@ This launches:
 - Admin / Commissioner: `+15550109001`
 
 In console mode (`OTP_PROVIDER=console`), the 6-digit OTP code is printed to server logs and returned as a dev hint in the login dialog.
+
+## Deploy to Vercel (Single Repository — Frontend + API Connected)
+
+You do **not** need a second GitHub repository to deploy on Vercel. The root `vercel.json` connects both the built Vite PWA frontend (`dist/`) and the `/api/*` backend (`/api/index.ts`) in a single Vercel project:
+
+1. Push this repository to GitHub and import the **repository root** in Vercel.
+2. Ensure **Node.js Version** is set to `22.x` in Vercel Project Settings (also specified via `package.json` `engines.node`).
+3. Add optional environment variables in Vercel (`JWT_SECRET`, `ANTHROPIC_API_KEY`, `MODEL`, or `GEMINI_API_KEY`).
+4. Deploy — `vercel.json` routes `/api/*` and `/uploads/*` to `/api/index.ts` and serves the PWA frontend from `dist/`.
+

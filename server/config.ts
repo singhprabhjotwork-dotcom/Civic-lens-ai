@@ -76,18 +76,35 @@ export const CONFIG = {
   anthropicApiKey: process.env.ANTHROPIC_API_KEY || "",
   geminiApiKey: process.env.GEMINI_API_KEY || "",
   storageProvider: process.env.STORAGE_PROVIDER || "local",
-  uploadDir: process.env.UPLOAD_DIR || "./uploads",
+  uploadDir:
+    process.env.UPLOAD_DIR ||
+    (process.env.VERCEL ? "/tmp/uploads" : "./uploads"),
   otpProvider: process.env.OTP_PROVIDER || "console",
   notifyProvider: process.env.NOTIFY_PROVIDER || "console",
   whatsappVerifyToken: process.env.WHATSAPP_VERIFY_TOKEN || "civic_lens_wa_verify",
   jwtSecret:
     process.env.JWT_SECRET && process.env.JWT_SECRET.length >= 16
       ? process.env.JWT_SECRET
+      : process.env.VERCEL
+      ? crypto
+          .createHash("sha256")
+          .update(
+            process.env.VERCEL_PROJECT_PRODUCTION_URL ||
+              process.env.VERCEL_URL ||
+              "civic-lens-vercel"
+          )
+          .digest("hex")
       : crypto.randomBytes(32).toString("hex"),
-  corsOrigins: (process.env.CORS_ORIGINS || "http://localhost:3000,http://127.0.0.1:3000")
-    .split(",")
-    .map((s) => s.trim())
-    .filter(Boolean),
+  corsOrigins: [
+    ...(process.env.CORS_ORIGINS || "http://localhost:3000,http://127.0.0.1:3000")
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean),
+    ...(process.env.VERCEL_URL ? [`https://${process.env.VERCEL_URL}`] : []),
+    ...(process.env.VERCEL_PROJECT_PRODUCTION_URL
+      ? [`https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`]
+      : []),
+  ],
 };
 
 /**

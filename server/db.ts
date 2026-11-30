@@ -8,12 +8,20 @@ import {
   TicketLifecycleStatus,
 } from "./config";
 
-const dbPath = path.resolve(process.cwd(), "civic_lens.db");
+const dbPath = process.env.DATABASE_PATH
+  ? path.resolve(process.env.DATABASE_PATH)
+  : process.env.VERCEL
+  ? path.join("/tmp", "civic_lens.db")
+  : path.resolve(process.cwd(), "civic_lens.db");
 export const db = new DatabaseSync(dbPath);
 
 export function initDatabase(): void {
+  try {
+    db.exec("PRAGMA journal_mode = WAL;");
+  } catch {
+    // Fallback cleanly if filesystem limits WAL mode
+  }
   db.exec(`
-    PRAGMA journal_mode = WAL;
     PRAGMA foreign_keys = ON;
 
     CREATE TABLE IF NOT EXISTS users (
