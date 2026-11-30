@@ -74,6 +74,10 @@ app.use((req: Request, res: Response, next: NextFunction) => {
     "Access-Control-Allow-Headers",
     "Content-Type, Authorization, X-Requested-With"
   );
+  res.setHeader(
+    "Permissions-Policy",
+    "geolocation=(self), camera=(self), microphone=()"
+  );
   if (req.method === "OPTIONS") {
     res.status(204).end();
     return;
@@ -686,7 +690,7 @@ app.post(
       const analysis = await analyzeCivicPhoto({
         base64Data: resolved.base64,
         mimeType: resolved.mimeType,
-        address: String(address || "Ward 7 - Metro Central"),
+        address: String(address || "Ward 7 - Central Delhi"),
         notes: String(notes || ""),
       });
       const sla = SLA_ROUTING_TABLE[analysis.issueType];
@@ -739,7 +743,7 @@ app.post(
       const analysis = await analyzeCivicPhoto({
         base64Data: resolved.base64,
         mimeType: resolved.mimeType,
-        address: String(address || "Ward 7 - Metro Central"),
+        address: String(address || "Ward 7 - Central Delhi"),
         notes: String(notes || ""),
       });
 
@@ -1067,7 +1071,7 @@ async function createOrMergeTicketCore(params: {
       assigned_officer_id, reporter_id, lat, lng, address, reports_count,
       priority_score, escalation_level, reopen_count, before_photo_url, after_photo_url,
       deadline_at, created_at, updated_at
-    ) VALUES (?, ?, 'Ward 7 - Metro Central', ?, ?, ?, ?, ?, ?, ?, ?, 'submitted', ?, NULL, ?, ?, ?, ?, 1, ?, 0, 0, ?, NULL, ?, ?, ?)`
+    ) VALUES (?, ?, 'Ward 7 - Central Delhi', ?, ?, ?, ?, ?, ?, ?, ?, 'submitted', ?, NULL, ?, ?, ?, ?, 1, ?, 0, 0, ?, NULL, ?, ?, ?)`
   ).run(
     id,
     code,
@@ -1195,7 +1199,7 @@ app.post("/api/tickets", requireAuth, async (req: Request, res: Response) => {
       sensitiveSiteVisible: Boolean(body.sensitiveSiteVisible),
       lat,
       lng,
-      address: String(body.address || "Ward 7 - Metro Central").slice(0, 160),
+      address: String(body.address || "Ward 7 - Central Delhi").slice(0, 160),
       photoUrl,
     });
 
@@ -1834,7 +1838,7 @@ app.get("/api/scoreboard", (_req: Request, res: Response) => {
 
   scores.sort((a, b) => b.compositeScore - a.compositeScore);
   res.json({
-    ward: "Ward 7 - Metro Central",
+    ward: "Ward 7 - Central Delhi",
     departments: scores.map((s, idx) => ({ rank: idx + 1, ...s })),
   });
 });
@@ -1945,6 +1949,199 @@ app.post("/api/notifications/read-all", (req: Request, res: Response) => {
 });
 
 // ============================================================================
+// India Geocoding, Reverse Geocoding & Network Location Fallback
+// ============================================================================
+
+function formatIndianAddress(addr: Record<string, string> | undefined, fallback: string): {
+  address: string;
+  wardLabel: string;
+  city: string;
+  state: string;
+  postcode: string;
+  countryCode: string;
+} {
+  const a = addr || {};
+  const locality =
+    a.suburb ||
+    a.neighbourhood ||
+    a.quarter ||
+    a.road ||
+    a.residential ||
+    a.village ||
+    a.town ||
+    "";
+  const city = a.city || a.town || a.state_district || a.county || "New Delhi";
+  const state = a.state || "Delhi";
+  const postcode = a.postcode || "";
+  const countryCode = (a.country_code || "in").toUpperCase();
+
+  const parts = [a.road, locality && locality !== a.road ? locality : "", city, postcode]
+    .filter(Boolean);
+  const address = parts.length > 0 ? parts.join(", ") : fallback;
+  const wardLabel = locality && city && locality !== city
+    ? `${locality}, ${city}`
+    : `${city}${state ? `, ${state}` : ""}`;
+
+  return { address, wardLabel, city, state, postcode, countryCode };
+}
+
+app.get("/api/geo/detect", async (req: Request, res: Response) => {
+  try {
+    const forwarded = String(req.headers["x-forwarded-for"] || "")
+      .split(",")[0]
+      .trim();
+    const rawIp = forwarded || req.ip || "";
+    const isPrivate =
+      !rawIp ||
+      rawIp === "::1" ||
+      rawIp.startsWith("127.") ||
+      rawIp.startsWith("10.") ||
+      rawIp.startsWith("192.168.") ||
+      rawIp.startsWith("::ffff:127.");
+    const ipSegment = isPrivate ? "" : encodeURIComponent(rawIp.replace(/^::ffff:/, ""));
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5000);
+    try {
+      const url = ipSegment ? `https://ipwho.is/${ipSegment}` : "https://ipwho.is/";
+      const resp = await fetch(url, { signal: controller.signal });
+      const data = (await resp.json()) as {
+        success?: boolean;
+        latitude?: number;
+        longitude?: number;
+        city?: string;
+        region?: string;
+        country_code?: string;
+        postal?: string;
+      };
+      if (data.success && typeof data.latitude === "number" && typeof data.longitude === "number") {
+        res.json({
+          lat: Number(data.latitude.toFixed(6)),
+          lng: Number(data.longitude.toFixed(6)),
+          city: data.city || "New Delhi",
+          region: data.region || "Delhi",
+          countryCode: (data.country_code || "IN").toUpperCase(),
+          postcode: data.postal || "",
+          source: "network",
+        });
+        return;
+      }
+    } finally {
+      clearTimeout(timer);
+    }
+  } catch {
+    // fallback below
+  }
+
+  res.json({
+    lat: 28.6315,
+    lng: 77.2167,
+    city: "New Delhi",
+    region: "Delhi",
+    countryCode: "IN",
+    postcode: "110001",
+    source: "fallback",
+  });
+});
+
+app.get("/api/geo/reverse", async (req: Request, res: Response) => {
+  const lat = Number(req.query.lat);
+  const lng = Number(req.query.lng);
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
+    res.status(400).json({ error: { code: "INVALID_COORDS", message: "Valid lat and lng are required." } });
+    return;
+  }
+
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 6000);
+    try {
+      const url = `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${lat}&lon=${lng}&addressdetails=1&accept-language=en-IN,en`;
+      const resp = await fetch(url, {
+        headers: { "User-Agent": "CivicLensAI/1.0 (civic-reporting)" },
+        signal: controller.signal,
+      });
+      if (resp.ok) {
+        const data = (await resp.json()) as {
+          display_name?: string;
+          address?: Record<string, string>;
+        };
+        const formatted = formatIndianAddress(
+          data.address,
+          data.display_name || `GPS Pin (${lat.toFixed(5)}, ${lng.toFixed(5)})`
+        );
+        res.json(formatted);
+        return;
+      }
+    } finally {
+      clearTimeout(timer);
+    }
+  } catch {
+    // fallback below
+  }
+
+  res.json({
+    address: `Pin (${lat.toFixed(5)}, ${lng.toFixed(5)})`,
+    wardLabel: "India Civic Network",
+    city: "New Delhi",
+    state: "Delhi",
+    postcode: "",
+    countryCode: "IN",
+  });
+});
+
+app.get("/api/geo/search", async (req: Request, res: Response) => {
+  const q = String(req.query.q || "").trim();
+  if (q.length < 2) {
+    res.json({ results: [] });
+    return;
+  }
+
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 6000);
+    try {
+      const url = `https://nominatim.openstreetmap.org/search?format=jsonv2&countrycodes=in&addressdetails=1&limit=6&accept-language=en-IN,en&q=${encodeURIComponent(q)}`;
+      const resp = await fetch(url, {
+        headers: { "User-Agent": "CivicLensAI/1.0 (civic-reporting)" },
+        signal: controller.signal,
+      });
+      if (resp.ok) {
+        const rows = (await resp.json()) as Array<{
+          display_name?: string;
+          lat: string;
+          lon: string;
+          address?: Record<string, string>;
+        }>;
+        const results = rows.map((row) => {
+          const lat = Number(Number(row.lat).toFixed(6));
+          const lng = Number(Number(row.lon).toFixed(6));
+          const formatted = formatIndianAddress(row.address, row.display_name || q);
+          return {
+            label: row.display_name || formatted.address,
+            shortLabel: formatted.address,
+            wardLabel: formatted.wardLabel,
+            lat,
+            lng,
+            city: formatted.city,
+            state: formatted.state,
+            postcode: formatted.postcode,
+          };
+        });
+        res.json({ results });
+        return;
+      }
+    } finally {
+      clearTimeout(timer);
+    }
+  } catch {
+    // ignore upstream error
+  }
+
+  res.json({ results: [] });
+});
+
+// ============================================================================
 // WhatsApp Business API Webhook (Photo + Shared Location -> Ticket ID Reply)
 // ============================================================================
 
@@ -1962,10 +2159,10 @@ app.get("/api/webhook/whatsapp", (req: Request, res: Response) => {
 app.post("/api/webhook/whatsapp", async (req: Request, res: Response) => {
   try {
     const body = req.body ?? {};
-    const phone = String(body.from || "+15550100999").replace(/[^\d+]/g, "");
-    const lat = Number(body.location?.latitude ?? 40.7145);
-    const lng = Number(body.location?.longitude ?? -74.0052);
-    const address = String(body.location?.address || "Ward 7 - WhatsApp Geo Pin");
+    const phone = String(body.from || "+919811099999").replace(/[^\d+]/g, "");
+    const lat = Number(body.location?.latitude ?? 28.6318);
+    const lng = Number(body.location?.longitude ?? 77.2170);
+    const address = String(body.location?.address || "Ward 7 - Central Delhi Pin");
     const caption = String(body.caption || "Reported via WhatsApp Civic Intake");
 
     let user = db

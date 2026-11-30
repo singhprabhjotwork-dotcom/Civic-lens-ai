@@ -16,12 +16,15 @@ export type TicketLifecycleStatus =
   | "citizen_verified"
   | "reopened";
 
+export type PriorityLevel = "critical" | "high" | "medium" | "low";
+
 export type UserRole = "citizen" | "officer" | "senior_officer" | "admin";
 
 export interface SlaRule {
   departmentId: string;
   departmentName: string;
   slaHours: number;
+  label: string;
 }
 
 export const SLA_ROUTING_TABLE: Record<IssueType, SlaRule> = {
@@ -29,31 +32,37 @@ export const SLA_ROUTING_TABLE: Record<IssueType, SlaRule> = {
     departmentId: "dept-roads",
     departmentName: "Public Works & Roads",
     slaHours: 12,
+    label: "Pothole & Roadway",
   },
   garbage: {
     departmentId: "dept-sanitation",
     departmentName: "Sanitation & Solid Waste",
     slaHours: 8,
+    label: "Garbage & Illegal Dumping",
   },
   streetlight: {
     departmentId: "dept-electrical",
     departmentName: "Street Lighting & Electrical",
     slaHours: 6,
+    label: "Streetlight & Electrical",
   },
   water_leak: {
     departmentId: "dept-water",
     departmentName: "Water & Drainage Authority",
     slaHours: 4,
+    label: "Water Main Leak",
   },
   drain: {
     departmentId: "dept-water",
     departmentName: "Water & Drainage Authority",
     slaHours: 6,
+    label: "Stormwater & Drain",
   },
   other: {
     departmentId: "dept-roads",
     departmentName: "Public Works & Roads",
     slaHours: 24,
+    label: "Other Civic Issue",
   },
 };
 
@@ -61,18 +70,27 @@ export const VALID_LIFECYCLE_TRANSITIONS: Record<
   TicketLifecycleStatus,
   TicketLifecycleStatus[]
 > = {
-  submitted: ["assigned", "in_progress"],
+  submitted: ["assigned", "in_progress", "fixed"],
   assigned: ["in_progress", "fixed"],
   in_progress: ["fixed"],
   fixed: ["citizen_verified", "reopened"],
-  citizen_verified: ["reopened"],
+  citizen_verified: [],
   reopened: ["assigned", "in_progress", "fixed"],
+};
+
+export const INDIA_CENTER = { lat: 22.5937, lng: 78.9629 };
+
+export const INDIA_BOUNDS = {
+  minLat: 6.5,
+  maxLat: 37.5,
+  minLng: 68.0,
+  maxLng: 97.5,
 };
 
 export const CONFIG = {
   port: Number(process.env.PORT || 3000),
   mergeRadiusMeters: Number(process.env.MERGE_RADIUS_M || 50),
-  model: process.env.MODEL || "claude-sonnet-4-20250514",
+  model: process.env.MODEL || "gemini-4-hydrogen",
   anthropicApiKey: process.env.ANTHROPIC_API_KEY || "",
   geminiApiKey: process.env.GEMINI_API_KEY || "",
   storageProvider: process.env.STORAGE_PROVIDER || "local",
@@ -91,7 +109,7 @@ export const CONFIG = {
           .update(
             process.env.VERCEL_PROJECT_PRODUCTION_URL ||
               process.env.VERCEL_URL ||
-              "civic-lens-vercel"
+              "civic-lens-india-vercel"
           )
           .digest("hex")
       : crypto.randomBytes(32).toString("hex"),
@@ -107,10 +125,6 @@ export const CONFIG = {
   ],
 };
 
-/**
- * Computes the deterministic priority score for a civic ticket.
- * Formula: severity*10 + reports*3 + sensitive_site_bonus(15) + overdue_bonus(20)
- */
 export function computePriorityScore(params: {
   severity: number;
   reportsCount: number;
@@ -124,9 +138,13 @@ export function computePriorityScore(params: {
   return sev * 10 + reports * 3 + sensitiveBonus + overdueBonus;
 }
 
-/**
- * Calculates great-circle distance in meters between two WGS84 coordinates.
- */
+export function derivePriorityLevel(score: number): PriorityLevel {
+  if (score >= 70) return "critical";
+  if (score >= 50) return "high";
+  if (score >= 30) return "medium";
+  return "low";
+}
+
 export function haversineDistanceMeters(
   lat1: number,
   lon1: number,
@@ -145,4 +163,43 @@ export function haversineDistanceMeters(
       Math.sin(dLon / 2);
   const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
   return R * c;
+}
+
+export function computeTextSimilarity(textA: string, textB: string): number {
+  const tokenize = (s: string) =>
+    new Set(
+      s
+        .toLowerCase()
+        .replace(/[^a-z0-9\s]/g, " ")
+        .split(/\s+/)
+        .filter((w) => w.length > 2)
+    );
+  const a = tokenize(textA);
+  const b = tokenize(textB);
+  if (a.size === 0 || b.size === 0) return 0;
+  let intersection = 0;
+  for (const w of a) {
+    if (b.has(w)) intersection += 1;
+  }
+  return intersection / (a.size + b.size - intersection);
+}
+
+export function validateIndianPhone(raw: string): string | null {
+  const cleaned = String(raw || "").replace(/[^\d+]/g, "");
+  // Accept +91XXXXXXXXXX or 10 digits starting 6-9
+  if (/^\+91[6-9]\d{9}$/.test(cleaned)) return cleaned;
+  if (/^91[6-9]\d{9}$/.test(cleaned)) return `+${cleaned}`;
+  if (/^[6-9]\d{9}$/.test(cleaned)) return `+91${cleaned}`;
+  return null;
+}
+
+export function isValidIndiaCoordinate(lat: number | null, lng: number | null): boolean {
+  if (lat === null || lng === null) return false;
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return false;
+  return (
+    lat >= INDIA_BOUNDS.minLat &&
+    lat <= INDIA_BOUNDS.maxLat &&
+    lng >= INDIA_BOUNDS.minLng &&
+    lng <= INDIA_BOUNDS.maxLng
+  );
 }

@@ -33,7 +33,7 @@ const DEMO_FLOW_STEPS = [
     slaVal: "Routed to Public Works & Roads (12h SLA)",
     imageSrc: STITCH_ASSETS.pipelineRepair,
     imageFallback: LOCAL_ASSETS.potholeBefore,
-    hudGeo: "40.7142° N, 74.0051° W",
+    hudGeo: "28.6315° N, 77.2167° E",
     hudConf: "CONFIDENCE 99%",
   },
   {
@@ -48,7 +48,7 @@ const DEMO_FLOW_STEPS = [
     title: "Step 2: 50-Meter Spatial Auto-Merge",
     desc: "When neighbors report the same issue within 50 meters, Civic Lens AI merges photos and reporter records into a single master work order and increases its priority score automatically.",
     classVal: "5 Neighbor Reports Merged",
-    geoVal: "Cluster Radius: 32m around 14th St",
+    geoVal: "Cluster Radius: 32m around Janpath Marg",
     slaVal: "Priority Score Boosted to 80",
     imageSrc: LOCAL_ASSETS.potholeBefore,
     imageFallback: STITCH_ASSETS.heroPotholeAr,
@@ -66,7 +66,7 @@ const DEMO_FLOW_STEPS = [
     stageTag: "STAGE 3 OF 4: SLA DEPT ROUTING",
     title: "Step 3: Departmental Routing & Escalation",
     desc: "Each report routes straight to the responsible municipal department with an enforced SLA deadline. Overdue tickets escalate automatically through Levels 1, 2, and 3 to senior officers.",
-    classVal: "Public Works & Roads — Officer Rostova",
+    classVal: "Public Works & Roads — Officer Rajesh Kumar",
     geoVal: "Escalation Guard: Active",
     slaVal: "SLA Window: 12 Hours",
     imageSrc: STITCH_ASSETS.pipelineRepair,
@@ -362,7 +362,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                         {heroTicket?.title || "Pothole & Base Fracture"}
                       </div>
                       <div className="text-xs text-on-surface-variant truncate">
-                        {heroTicket?.address || "Oakridge Ave & 14th St"} •{" "}
+                        {heroTicket?.address || "Janpath Marg & Outer Circle"} •{" "}
                         {heroTicket?.departmentName || "Public Works & Roads"}
                       </div>
                     </div>

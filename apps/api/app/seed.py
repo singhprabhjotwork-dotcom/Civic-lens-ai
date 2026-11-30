@@ -20,31 +20,31 @@ def seed_database() -> None:
             return
 
         departments = [
-            Department(id="dept-roads", name="Public Works & Roads", ward="Ward 7 - Metro Central", sla_target_hours=12),
-            Department(id="dept-sanitation", name="Sanitation & Solid Waste", ward="Ward 7 - Metro Central", sla_target_hours=8),
-            Department(id="dept-electrical", name="Street Lighting & Electrical", ward="Ward 7 - Metro Central", sla_target_hours=6),
-            Department(id="dept-water", name="Water & Drainage Authority", ward="Ward 7 - Metro Central", sla_target_hours=4),
+            Department(id="dept-roads", name="Public Works & Roads", ward="Ward 7 - Central Delhi", sla_target_hours=12),
+            Department(id="dept-sanitation", name="Sanitation & Solid Waste", ward="Ward 7 - Central Delhi", sla_target_hours=8),
+            Department(id="dept-electrical", name="Street Lighting & Electrical", ward="Ward 7 - Central Delhi", sla_target_hours=6),
+            Department(id="dept-water", name="Water & Drainage Authority", ward="Ward 7 - Central Delhi", sla_target_hours=4),
         ]
         db.add_all(departments)
 
         users = [
-            User(id="usr-cit-1", phone="+15550100402", name="Citizen #402 (Maya Lin)", role="citizen"),
-            User(id="usr-cit-2", phone="+15550100409", name="Citizen #409 (David Ortiz)", role="citizen"),
-            User(id="usr-off-1", phone="+15550101001", name="Officer Elena Rostova", role="officer", department_id="dept-roads"),
-            User(id="usr-off-2", phone="+15550101002", name="Officer Marcus Vance", role="officer", department_id="dept-electrical"),
-            User(id="usr-off-3", phone="+15550101003", name="Officer Priya Nair", role="officer", department_id="dept-water"),
-            User(id="usr-sen-1", phone="+15550102001", name="Senior Officer Garrett Hale", role="senior_officer"),
-            User(id="usr-adm-1", phone="+15550109001", name="Commissioner Ada Chen", role="admin"),
+            User(id="usr-cit-1", phone="+919811010402", name="Aarav Sharma (Citizen #402)", role="citizen"),
+            User(id="usr-cit-2", phone="+919811010814", name="Ananya Verma (Citizen #814)", role="citizen"),
+            User(id="usr-off-1", phone="+919811020001", name="Officer Rajesh Kumar", role="officer", department_id="dept-roads"),
+            User(id="usr-off-2", phone="+919811020002", name="Officer Vikram Patel", role="officer", department_id="dept-electrical"),
+            User(id="usr-off-3", phone="+919811020003", name="Officer Priya Nair", role="officer", department_id="dept-water"),
+            User(id="usr-sen-1", phone="+919811030001", name="Senior Officer Meera Deshmukh", role="senior_officer"),
+            User(id="usr-adm-1", phone="+919811090001", name="Commissioner Siddharth Rao", role="admin"),
         ]
         db.add_all(users)
         db.flush()
 
         specs = [
-            ("CL-9481", "pothole", "Pothole & Base Fracture", "Oakridge Ave & 14th St", 40.7142, -74.0051, 5, True, "fixed", 5, 4, False),
-            ("TK-8021", "drain", "Storm Drain Backflow", "Grand Concourse & E 164th", 40.7165, -74.0088, 4, False, "in_progress", 2, 2, False),
-            ("TK-7980", "streetlight", "Live Transformer Spark", "Highland Park West Gate", 40.7155, -74.0031, 5, True, "assigned", 4, 14, True),
-            ("TK-7994", "garbage", "Illegal Commercial Dumping", "384 Elmwood Industrial", 40.7118, -74.0019, 4, False, "in_progress", 3, 10, True),
-            ("TK-7965", "water_leak", "Pressurized Main Break", "Cypress Ave & 5th St", 40.7109, -74.0074, 5, True, "reopened", 2, 18, True),
+            ("CL-9481", "pothole", "Pothole & Base Fracture", "Janpath Marg & Outer Circle", 28.6315, 77.2167, 5, True, "fixed", 5, 4, False),
+            ("TK-8021", "drain", "Storm Drain Backflow", "Barakhamba Road & Metro Gate 2", 28.6304, 77.2241, 4, False, "in_progress", 2, 2, False),
+            ("TK-7980", "streetlight", "Live Transformer Spark", "Baba Kharak Singh Marg Sub-Station", 28.6295, 77.2122, 5, True, "assigned", 4, 14, True),
+            ("TK-7994", "garbage", "Illegal Commercial Dumping", "Minto Road Service Lane", 28.6348, 77.2238, 4, False, "in_progress", 3, 10, True),
+            ("TK-7965", "water_leak", "Pressurized Main Break", "Sansad Marg & Patel Chowk", 28.6238, 77.2139, 5, True, "reopened", 2, 18, True),
         ]
 
         issue_cycle = ["pothole", "garbage", "streetlight", "water_leak", "drain", "other"]
@@ -58,9 +58,9 @@ def seed_database() -> None:
                 st = status_cycle[idx % len(status_cycle)]
                 code = f"TK-{7900 + idx}"
                 title = f"Ward 7 {itype.replace('_', ' ').title()} #{idx}"
-                addr = f"{100 + idx * 14} Metro Central Ave"
-                lat = 40.7105 + (idx % 6) * 0.0012
-                lng = -74.0095 + (idx % 5) * 0.0014
+                addr = f"{100 + idx * 14} Connaught Circus Sector {idx}"
+                lat = 28.6260 + (idx % 6) * 0.0018
+                lng = 77.2050 + (idx % 5) * 0.0022
                 sev = (idx % 5) + 1
                 sens = idx % 4 == 0
                 rep_cnt = (idx % 3) + 1
@@ -82,7 +82,7 @@ def seed_database() -> None:
                 Ticket(
                     id=t_id,
                     code=code,
-                    ward="Ward 7 - Metro Central",
+                    ward="Ward 7 - Central Delhi",
                     issue_type=itype,
                     title=title,
                     short_description=f"Field report for {title} at {addr}.",
@@ -115,7 +115,7 @@ def seed_database() -> None:
                     id=f"rep-{code.lower()}",
                     ticket_id=t_id,
                     reporter_id="usr-cit-1",
-                    reporter_phone="+15550100402",
+                    reporter_phone="+919811010402",
                     note=f"Initial report for {code}",
                     photo_url="/src/assets/images/pothole_ar_scan_1796059174388.jpg",
                     lat=lat,
@@ -130,7 +130,7 @@ def seed_database() -> None:
                     from_status=None,
                     to_status=st,
                     actor_id="usr-cit-1",
-                    actor_label="Citizen #402",
+                    actor_label="Aarav Sharma",
                     note=f"Seeded event for {code}.",
                     audit_hash="0x" + hashlib.sha256(code.encode()).hexdigest()[:12],
                     created_at=created_at,

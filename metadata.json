@@ -1,6 +1,6 @@
 {
   "name": "Civic Lens AI",
-  "description": "Automated multi-spectral civic issue detection, 50-meter spatial deduplication, SLA departmental routing, and cryptographically verified municipal repairs for Ward 7 - Metro Central.",
+  "description": "Automated multi-spectral civic issue detection, 50-meter spatial deduplication, SLA departmental routing, and cryptographically verified municipal repairs across Indian civic wards.",
   "requestFramePermissions": ["camera", "geolocation"],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

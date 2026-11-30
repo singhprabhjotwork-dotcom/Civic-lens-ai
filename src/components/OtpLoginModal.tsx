@@ -9,10 +9,10 @@ interface OtpLoginModalProps {
 }
 
 const DEMO_ACCOUNTS = [
-  { label: "Citizen #402", phone: "+15550100402", role: "Citizen" },
-  { label: "Officer Elena", phone: "+15550101001", role: "Officer" },
-  { label: "Senior Officer Hale", phone: "+15550102001", role: "Senior Officer" },
-  { label: "Commissioner Chen", phone: "+15550109001", role: "Admin" },
+  { label: "Aarav Sharma", phone: "+919811010402", role: "Citizen" },
+  { label: "Officer Rajesh Kumar", phone: "+919811020001", role: "Officer" },
+  { label: "Sr. Officer Meera Deshmukh", phone: "+919811030001", role: "Senior Officer" },
+  { label: "Commissioner Siddharth Rao", phone: "+919811090001", role: "Admin" },
 ];
 
 export const OtpLoginModal: React.FC<OtpLoginModalProps> = ({
@@ -20,7 +20,7 @@ export const OtpLoginModal: React.FC<OtpLoginModalProps> = ({
   onClose,
   onAuthenticated,
 }) => {
-  const [phone, setPhone] = useState("+15550100402");
+  const [phone, setPhone] = useState("+919811010402");
   const [code, setCode] = useState("");
   const [step, setStep] = useState<"phone" | "code">("phone");
   const [devCodeHint, setDevCodeHint] = useState<string | null>(null);
@@ -142,7 +142,7 @@ export const OtpLoginModal: React.FC<OtpLoginModalProps> = ({
                 required
                 value={phone}
                 onChange={(e) => setPhone(e.target.value)}
-                placeholder="+15550100402"
+                placeholder="+919811010402"
                 className="w-full px-3.5 py-2.5 rounded-xl bg-surface-container-lowest border border-outline-variant/30 text-sm font-mono text-on-surface focus:outline-none focus:border-primary"
               />
             </div>

@@ -144,7 +144,7 @@ export const CitizenPortalView: React.FC<CitizenPortalViewProps> = ({
             {myTickets.length}
           </div>
           <span className="text-xs text-primary mt-1 block">
-            {currentUser ? "Linked to verified phone" : "Showing Citizen #402"}
+            {currentUser ? "Linked to verified phone" : "Showing Aarav Sharma (+91 98110 10402)"}
           </span>
         </div>
 

@@ -10,6 +10,13 @@ import {
   statusDisplayLabel,
 } from "../lib/api";
 import {
+  detectCurrentLocation,
+  DetectedLocation,
+  INDIAN_HUB_CITIES,
+  searchIndiaLocations,
+  SearchGeoResult,
+} from "../lib/geo";
+import {
   ApiTicket,
   IssueType,
   TicketLifecycleStatus,
@@ -21,6 +28,9 @@ interface LiveGisMapViewProps {
   selectedTicketId: string | null;
   onSelectTicket: (id: string) => void;
   onNavigate: (path: ViewPath, ticketId?: string) => void;
+  activeWardLabel: string;
+  userLocation?: { lat: number; lng: number; accuracyMeters?: number | null } | null;
+  onLocationResolved?: (loc: DetectedLocation) => void;
 }
 
 const DEPARTMENTS = [
@@ -56,6 +66,9 @@ export const LiveGisMapView: React.FC<LiveGisMapViewProps> = ({
   selectedTicketId,
   onSelectTicket,
   onNavigate,
+  activeWardLabel,
+  userLocation: externalUserLocation = null,
+  onLocationResolved,
 }) => {
   const [typeFilter, setTypeFilter] = useState<"all" | IssueType>("all");
   const [statusFilter, setStatusFilter] = useState<"all" | TicketLifecycleStatus>("all");
@@ -63,31 +76,55 @@ export const LiveGisMapView: React.FC<LiveGisMapViewProps> = ({
   const [severityMin, setSeverityMin] = useState(1);
   const [showClusters, setShowClusters] = useState(true);
   const [showHeatLayer, setShowHeatLayer] = useState(false);
-  const [userLocation, setUserLocation] = useState<{ lat: number; lng: number } | null>(null);
+  const [localUserLocation, setLocalUserLocation] = useState<{
+    lat: number;
+    lng: number;
+    accuracyMeters?: number | null;
+  } | null>(externalUserLocation);
+  const [locating, setLocating] = useState(false);
   const [locMsg, setLocMsg] = useState<string | null>(null);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [searchResults, setSearchResults] = useState<SearchGeoResult[]>([]);
+  const [searching, setSearching] = useState(false);
+  const [centerSeq, setCenterSeq] = useState<{
+    lat: number;
+    lng: number;
+    zoom?: number;
+    seq: number;
+  } | null>(null);
 
-  const handleCenterMyLocation = () => {
-    if (!navigator.geolocation) {
-      setLocMsg("Browser geolocation is unavailable.");
-      return;
+  const effectiveUserLocation = localUserLocation || externalUserLocation;
+
+  const handleCenterMyLocation = async () => {
+    setLocating(true);
+    setLocMsg("Detecting your current location (GPS & network fallback)...");
+    try {
+      const loc = await detectCurrentLocation();
+      setLocalUserLocation({
+        lat: loc.lat,
+        lng: loc.lng,
+        accuracyMeters: loc.accuracyMeters,
+      });
+      setLocMsg(loc.statusMessage);
+      onLocationResolved?.(loc);
+    } finally {
+      setLocating(false);
     }
-    setLocMsg("Locating...");
-    navigator.geolocation.getCurrentPosition(
-      (pos) => {
-        const lat = Number(pos.coords.latitude.toFixed(6));
-        const lng = Number(pos.coords.longitude.toFixed(6));
-        setUserLocation({ lat, lng });
-        setLocMsg(`Centered on ${lat.toFixed(5)}, ${lng.toFixed(5)}`);
-      },
-      (err) => {
-        setLocMsg(
-          err.code === err.PERMISSION_DENIED
-            ? "Location permission denied. Enable browser location access or click Ward 7 pins."
-            : "Could not acquire GPS fix."
-        );
-      },
-      { enableHighAccuracy: true, timeout: 10000, maximumAge: 15000 }
-    );
+  };
+
+  const handleIndiaSearch = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (searchQuery.trim().length < 2) return;
+    setSearching(true);
+    try {
+      const res = await searchIndiaLocations(searchQuery);
+      setSearchResults(res);
+      if (res.length === 0) {
+        setLocMsg("No Indian locality matched that search. Try a city, street, or 6-digit PIN code.");
+      }
+    } finally {
+      setSearching(false);
+    }
   };
 
   const filteredTickets = useMemo(() => {
@@ -116,25 +153,28 @@ export const LiveGisMapView: React.FC<LiveGisMapViewProps> = ({
       <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
         <div>
           <span className="text-[11px] font-semibold uppercase tracking-wider text-secondary">
-            Ward 7 Spatial Operations &amp; 50-Meter Clusters
+            {activeWardLabel} • 50-Meter Civic Clusters &amp; India Map
           </span>
           <h1 className="font-display text-3xl sm:text-4xl font-bold text-on-surface tracking-tight mt-1">
             Live Civic Map
           </h1>
           <p className="text-sm text-on-surface-variant mt-1 max-w-2xl">
-            Inspect active clusters color-coded by status and urgency, filter by
-            department or severity, and toggle density heat zones.
+            Inspect active clusters color-coded by status and urgency, search any
+            Indian city or PIN code, switch street or satellite views, and detect your live location.
           </p>
         </div>
 
         <div className="flex items-center gap-2.5 flex-wrap">
           <button
             type="button"
+            disabled={locating}
             onClick={handleCenterMyLocation}
-            className="px-3.5 py-2 rounded-xl bg-surface-container-high hover:bg-surface-bright text-tertiary text-xs font-semibold transition-all flex items-center gap-1.5 whitespace-nowrap"
+            className="px-3.5 py-2 rounded-xl bg-surface-container-high hover:bg-surface-bright text-tertiary text-xs font-semibold disabled:opacity-60 transition-all flex items-center gap-1.5 whitespace-nowrap"
           >
-            <span className="material-symbols-outlined text-base">my_location</span>
-            <span>My Location</span>
+            <span className={`material-symbols-outlined text-base ${locating ? "animate-spin" : ""}`}>
+              {locating ? "refresh" : "my_location"}
+            </span>
+            <span>{locating ? "Detecting..." : "Detect My Location"}</span>
           </button>
 
           <button
@@ -242,9 +282,92 @@ export const LiveGisMapView: React.FC<LiveGisMapViewProps> = ({
       {/* Main Map + Ticket Drawer */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         <div className="lg:col-span-8 p-4 rounded-2xl bg-surface-container-low shadow-xl flex flex-col gap-3">
+          {/* India Search & City Jump Strip */}
+          <div className="flex flex-col gap-2">
+            <form onSubmit={handleIndiaSearch} className="flex gap-2">
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Search any Indian city, ward, road, or 6-digit PIN code..."
+                className="flex-1 px-3 py-2 rounded-xl bg-surface-container-lowest border border-outline-variant/30 text-xs text-on-surface focus:outline-none focus:border-primary"
+              />
+              <button
+                type="submit"
+                disabled={searching}
+                className="px-3.5 py-2 rounded-xl bg-primary-container text-on-primary-container text-xs font-semibold whitespace-nowrap"
+              >
+                {searching ? "Searching..." : "Go"}
+              </button>
+            </form>
+
+            {searchResults.length > 0 && (
+              <div className="rounded-xl bg-surface-container-lowest border border-outline-variant/30 divide-y divide-outline-variant/20 max-h-40 overflow-y-auto">
+                {searchResults.map((r, i) => (
+                  <button
+                    key={`${r.lat}-${r.lng}-${i}`}
+                    type="button"
+                    onClick={() => {
+                      setCenterSeq((prev) => ({
+                        lat: r.lat,
+                        lng: r.lng,
+                        zoom: 15,
+                        seq: (prev?.seq || 0) + 1,
+                      }));
+                      setLocMsg(`Centered map on ${r.wardLabel}`);
+                      setSearchResults([]);
+                    }}
+                    className="w-full text-left px-3 py-2 text-xs hover:bg-surface-container-high transition-colors flex items-center justify-between gap-2"
+                  >
+                    <span className="text-on-surface truncate">{r.label}</span>
+                    <span className="text-[11px] font-mono text-tertiary shrink-0">
+                      {r.postcode || r.city}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )}
+
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <button
+                type="button"
+                onClick={() => {
+                  setCenterSeq((prev) => ({
+                    lat: 22.5937,
+                    lng: 78.9629,
+                    zoom: 5,
+                    seq: (prev?.seq || 0) + 1,
+                  }));
+                  setLocMsg("Viewing Pan-India Civic Map");
+                }}
+                className="px-2.5 py-1 rounded-lg bg-surface-container-high hover:bg-surface-bright text-[11px] font-semibold text-primary transition-colors"
+              >
+                All India
+              </button>
+              {INDIAN_HUB_CITIES.map((c) => (
+                <button
+                  key={c.id}
+                  type="button"
+                  onClick={() => {
+                    setCenterSeq((prev) => ({
+                      lat: c.lat,
+                      lng: c.lng,
+                      zoom: 14,
+                      seq: (prev?.seq || 0) + 1,
+                    }));
+                    setLocMsg(`Centered on ${c.wardLabel}`);
+                  }}
+                  className="px-2.5 py-1 rounded-lg bg-surface-container hover:bg-surface-container-high text-[11px] text-on-surface-variant transition-colors"
+                >
+                  {c.name}
+                </button>
+              ))}
+            </div>
+          </div>
+
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
             <span className="font-mono text-on-surface-variant tabular-nums">
-              Showing {filteredTickets.length} of {tickets.length} Ward 7 tickets
+              Showing {filteredTickets.length} of {tickets.length} active civic reports
             </span>
             <div className="flex items-center gap-3 flex-wrap text-[11px]">
               <span className="flex items-center gap-1 text-error">
@@ -276,7 +399,17 @@ export const LiveGisMapView: React.FC<LiveGisMapViewProps> = ({
             onSelectTicket={onSelectTicket}
             showClusters={showClusters}
             showHeatLayer={showHeatLayer}
-            userLocation={userLocation}
+            userLocation={effectiveUserLocation}
+            centerOn={centerSeq}
+            onDetectedLocation={(loc) => {
+              setLocalUserLocation({
+                lat: loc.lat,
+                lng: loc.lng,
+                accuracyMeters: loc.accuracyMeters,
+              });
+              setLocMsg(loc.statusMessage);
+              onLocationResolved?.(loc);
+            }}
             heightClass="h-[520px]"
           />
         </div>

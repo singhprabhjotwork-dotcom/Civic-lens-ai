@@ -21,9 +21,9 @@ def clean_db():
     Base.metadata.drop_all(bind=engine)
     init_db()
     with SessionLocal() as db:
-        db.add(Department(id="dept-roads", name="Public Works & Roads", ward="Ward 7", sla_target_hours=12))
-        db.add(User(id="usr-1", phone="+15550100402", name="Citizen 1", role="citizen"))
-        db.add(User(id="usr-2", phone="+15550100403", name="Citizen 2", role="citizen"))
+        db.add(Department(id="dept-roads", name="Public Works & Roads", ward="Ward 7 - Central Delhi", sla_target_hours=12))
+        db.add(User(id="usr-1", phone="+919811010402", name="Aarav Sharma", role="citizen"))
+        db.add(User(id="usr-2", phone="+919811010403", name="Priya Nair", role="citizen"))
         db.commit()
     yield
     Base.metadata.drop_all(bind=engine)
@@ -36,8 +36,8 @@ def test_priority_score_formula() -> None:
 
 
 def test_merge_radius_within_50_meters() -> None:
-    assert haversine_meters(40.7142, -74.0051, 40.71435, -74.0051) < 50.0
-    assert haversine_meters(40.7142, -74.0051, 40.7160, -74.0051) > 150.0
+    assert haversine_meters(28.6315, 77.2167, 28.63165, 77.2167) < 50.0
+    assert haversine_meters(28.6315, 77.2167, 28.6335, 77.2167) > 150.0
 
     with SessionLocal() as db:
         u1 = db.get(User, "usr-1")
@@ -52,14 +52,14 @@ def test_merge_radius_within_50_meters() -> None:
                 title="Deep pothole",
                 short_description="Blocking lane",
                 severity=4,
-                lat=40.7142,
-                lng=-74.0051,
-                address="Oakridge Ave",
+                lat=28.6315,
+                lng=77.2167,
+                address="Janpath Marg, Connaught Place",
             ),
         )
         assert first["merged"] is False
 
-        # ~18 meters away -> must merge
+        # ~17 meters away -> must merge
         second = create_or_merge_ticket(
             db,
             u2,
@@ -68,9 +68,9 @@ def test_merge_radius_within_50_meters() -> None:
                 title="Same pothole",
                 short_description="Second report",
                 severity=4,
-                lat=40.71435,
-                lng=-74.0051,
-                address="Oakridge Ave",
+                lat=28.63165,
+                lng=77.2167,
+                address="Janpath Marg, Connaught Place",
             ),
         )
         assert second["merged"] is True
@@ -94,7 +94,7 @@ def test_lifecycle_transitions_and_escalation() -> None:
             Ticket(
                 id="tkt-overdue",
                 code="CL-9999",
-                ward="Ward 7",
+                ward="Ward 7 - Central Delhi",
                 issue_type="water_leak",
                 title="Main leak",
                 short_description="Gushing curb",
@@ -106,9 +106,9 @@ def test_lifecycle_transitions_and_escalation() -> None:
                 status="assigned",
                 department_id="dept-roads",
                 reporter_id="usr-1",
-                lat=40.712,
-                lng=-74.002,
-                address="Main St",
+                lat=28.6302,
+                lng=77.2194,
+                address="Barakhamba Road, Central Delhi",
                 reports_count=1,
                 priority_score=68,
                 escalation_level=0,

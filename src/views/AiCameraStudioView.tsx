@@ -4,34 +4,43 @@ import { LOCAL_ASSETS } from "../data/initialData";
 import { IssueType, VisionDraftPayload } from "../types/civic";
 import { LeafletMap } from "../components/LeafletMap";
 import { issueTypeLabel } from "../lib/api";
+import {
+  detectCurrentLocation,
+  DetectedLocation,
+  INDIAN_HUB_CITIES,
+  searchIndiaLocations,
+  SearchGeoResult,
+} from "../lib/geo";
 
 interface AiCameraStudioViewProps {
   onSendToComplaint: (draft: VisionDraftPayload) => void;
+  userLocation?: { lat: number; lng: number; accuracyMeters?: number | null } | null;
+  onLocationResolved?: (loc: DetectedLocation) => void;
 }
 
 const SAMPLE_CAPTURES = [
   {
     id: "sample-pothole",
-    label: "Oakridge Ave Roadway Fracture",
-    address: "Oakridge Ave & 14th St",
-    lat: 40.7142,
-    lng: -74.0051,
+    label: "Janpath Marg Roadway Fracture",
+    address: "Janpath Marg & Outer Circle, Connaught Place",
+    lat: 28.6315,
+    lng: 77.2167,
     path: LOCAL_ASSETS.potholeBefore,
   },
   {
     id: "sample-drain",
-    label: "Grand Concourse Storm Drain",
-    address: "Grand Concourse & East 164th",
-    lat: 40.7165,
-    lng: -74.0088,
+    label: "Barakhamba Rd Storm Drain",
+    address: "Barakhamba Road & Metro Gate 2",
+    lat: 28.6304,
+    lng: 77.2241,
     path: LOCAL_ASSETS.stormDrain,
   },
   {
     id: "sample-transformer",
-    label: "Highland Park Utility Pole",
-    address: "Highland Park West Gate",
-    lat: 40.7155,
-    lng: -74.0031,
+    label: "Baba Kharak Singh Marg Pole",
+    address: "Baba Kharak Singh Marg Sub-Station",
+    lat: 28.6295,
+    lng: 77.2122,
     path: LOCAL_ASSETS.transformerSpark,
   },
 ];
@@ -47,6 +56,8 @@ const MANUAL_TYPES: IssueType[] = [
 
 export const AiCameraStudioView: React.FC<AiCameraStudioViewProps> = ({
   onSendToComplaint,
+  userLocation = null,
+  onLocationResolved,
 }) => {
   const [selectedSample, setSelectedSample] = useState(SAMPLE_CAPTURES[0]);
   const [uploadedPreview, setUploadedPreview] = useState<string | null>(null);
@@ -54,14 +65,24 @@ export const AiCameraStudioView: React.FC<AiCameraStudioViewProps> = ({
   const [uploadedMime, setUploadedMime] = useState<string>("image/jpeg");
 
   const [pin, setPin] = useState<{ lat: number; lng: number }>({
-    lat: SAMPLE_CAPTURES[0].lat,
-    lng: SAMPLE_CAPTURES[0].lng,
+    lat: userLocation?.lat ?? SAMPLE_CAPTURES[0].lat,
+    lng: userLocation?.lng ?? SAMPLE_CAPTURES[0].lng,
   });
   const [address, setAddress] = useState(SAMPLE_CAPTURES[0].address);
   const [notes, setNotes] = useState(
     "Street hazard observed near pedestrian crossing."
   );
   const [geoStatus, setGeoStatus] = useState<string | null>(null);
+  const [locating, setLocating] = useState(false);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [searchResults, setSearchResults] = useState<SearchGeoResult[]>([]);
+  const [searching, setSearching] = useState(false);
+  const [centerSeq, setCenterSeq] = useState<{
+    lat: number;
+    lng: number;
+    zoom?: number;
+    seq: number;
+  } | null>(null);
 
   const [cameraActive, setCameraActive] = useState(false);
   const [cameraError, setCameraError] = useState<string | null>(null);
@@ -147,37 +168,39 @@ export const AiCameraStudioView: React.FC<AiCameraStudioViewProps> = ({
     reader.readAsDataURL(file);
   };
 
-  const handleLocateMe = () => {
-    setGeoStatus("Locating device GPS...");
-    if (!navigator.geolocation) {
-      setGeoStatus("Browser location unavailable; drag or click the map pin manually.");
-      return;
+  const handleLocateMe = async () => {
+    setLocating(true);
+    setGeoStatus("Detecting your current location (GPS & network fallback)...");
+    try {
+      const loc = await detectCurrentLocation();
+      setPin({ lat: loc.lat, lng: loc.lng });
+      setAddress(loc.address);
+      setGeoStatus(loc.statusMessage);
+      setCenterSeq((prev) => ({
+        lat: loc.lat,
+        lng: loc.lng,
+        zoom: loc.source === "gps" ? 16 : 14,
+        seq: (prev?.seq || 0) + 1,
+      }));
+      onLocationResolved?.(loc);
+    } finally {
+      setLocating(false);
     }
-    navigator.geolocation.getCurrentPosition(
-      (pos) => {
-        const lat = Number(pos.coords.latitude.toFixed(6));
-        const lng = Number(pos.coords.longitude.toFixed(6));
-        setPin({ lat, lng });
-        setAddress(`GPS Pin (${lat.toFixed(5)}, ${lng.toFixed(5)})`);
-        setGeoStatus(`GPS locked (±${Math.round(pos.coords.accuracy)}m accuracy)`);
-      },
-      (err) => {
-        if (err.code === err.PERMISSION_DENIED) {
-          setGeoStatus(
-            "Location permission blocked in browser/preview frame. Allow location access or drag the map pin manually."
-          );
-        } else if (err.code === err.TIMEOUT) {
-          setGeoStatus(
-            "GPS signal timed out. Try again or click directly on the map to place the pin."
-          );
-        } else {
-          setGeoStatus(
-            "Location service unavailable on this device. Drag or click the map pin manually."
-          );
-        }
-      },
-      { enableHighAccuracy: true, timeout: 10000, maximumAge: 15000 }
-    );
+  };
+
+  const handleIndiaSearch = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (searchQuery.trim().length < 2) return;
+    setSearching(true);
+    try {
+      const res = await searchIndiaLocations(searchQuery);
+      setSearchResults(res);
+      if (res.length === 0) {
+        setGeoStatus("No Indian location matched that query. Try a city, road, or 6-digit PIN code.");
+      }
+    } finally {
+      setSearching(false);
+    }
   };
 
   const handleStreamedAnalyze = async () => {
@@ -448,28 +471,113 @@ export const AiCameraStudioView: React.FC<AiCameraStudioViewProps> = ({
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h2 className="font-display text-base font-semibold text-on-surface">
-                  Exact Location Pin (Drag or Click Map)
+                  India Location Pin (GPS, Search, or Drag Pin)
                 </h2>
                 <p className="text-xs text-outline">
-                  Used for 50-meter spatial duplicate detection
+                  Used for 50-meter spatial duplicate detection across Indian wards
                 </p>
               </div>
               <button
                 type="button"
+                disabled={locating}
                 onClick={handleLocateMe}
-                className="px-3 py-1.5 rounded-lg bg-primary/20 text-primary text-xs font-semibold hover:bg-primary/30 transition-colors flex items-center gap-1"
+                className="px-3 py-1.5 rounded-lg bg-primary/20 text-primary text-xs font-semibold hover:bg-primary/30 disabled:opacity-60 transition-colors flex items-center gap-1"
               >
-                <span className="material-symbols-outlined text-sm">
-                  my_location
+                <span className={`material-symbols-outlined text-sm ${locating ? "animate-spin" : ""}`}>
+                  {locating ? "refresh" : "my_location"}
                 </span>
-                <span>Use My Location</span>
+                <span>{locating ? "Detecting..." : "Detect My Location"}</span>
               </button>
             </div>
+
+            {/* India Address / PIN Search Bar */}
+            <form onSubmit={handleIndiaSearch} className="flex gap-2">
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Search Indian area, street, or 6-digit PIN code (e.g. 110001, Sector 17 Chandigarh)..."
+                className="flex-1 px-3 py-2 rounded-xl bg-surface-container-lowest border border-outline-variant/30 text-xs text-on-surface focus:outline-none focus:border-primary"
+              />
+              <button
+                type="submit"
+                disabled={searching}
+                className="px-3.5 py-2 rounded-xl bg-surface-container-high hover:bg-surface-bright text-xs font-semibold text-on-surface whitespace-nowrap"
+              >
+                {searching ? "Searching..." : "Search India"}
+              </button>
+            </form>
+
+            {searchResults.length > 0 && (
+              <div className="rounded-xl bg-surface-container-lowest border border-outline-variant/30 divide-y divide-outline-variant/20 max-h-40 overflow-y-auto">
+                {searchResults.map((r, i) => (
+                  <button
+                    key={`${r.lat}-${r.lng}-${i}`}
+                    type="button"
+                    onClick={() => {
+                      setPin({ lat: r.lat, lng: r.lng });
+                      setAddress(r.shortLabel);
+                      setCenterSeq((prev) => ({
+                        lat: r.lat,
+                        lng: r.lng,
+                        zoom: 16,
+                        seq: (prev?.seq || 0) + 1,
+                      }));
+                      setGeoStatus(`Moved pin to ${r.wardLabel}`);
+                      setSearchResults([]);
+                    }}
+                    className="w-full text-left px-3 py-2 text-xs hover:bg-surface-container-high transition-colors flex items-center justify-between gap-2"
+                  >
+                    <span className="text-on-surface truncate">{r.label}</span>
+                    <span className="text-[11px] font-mono text-tertiary shrink-0">
+                      {r.postcode || r.city}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {/* Quick Indian City Presets */}
+            <div className="flex items-center gap-1.5 flex-wrap">
+              {INDIAN_HUB_CITIES.slice(0, 6).map((c) => (
+                <button
+                  key={c.id}
+                  type="button"
+                  onClick={() => {
+                    setPin({ lat: c.lat, lng: c.lng });
+                    setAddress(c.wardLabel);
+                    setCenterSeq((prev) => ({
+                      lat: c.lat,
+                      lng: c.lng,
+                      zoom: 15,
+                      seq: (prev?.seq || 0) + 1,
+                    }));
+                    setGeoStatus(`Centered on ${c.wardLabel}`);
+                  }}
+                  className="px-2.5 py-1 rounded-lg bg-surface-container hover:bg-surface-container-high text-[11px] text-on-surface-variant transition-colors"
+                >
+                  {c.name}
+                </button>
+              ))}
+            </div>
+
             {geoStatus && <p className="text-xs text-tertiary">{geoStatus}</p>}
             <LeafletMap
               draggablePin={pin}
               onPinMove={(lat, lng) => setPin({ lat, lng })}
-              heightClass="h-56"
+              onAddressResolved={(resolvedAddr, wardLabel) => {
+                setAddress(resolvedAddr);
+                setGeoStatus(`Pin updated • ${wardLabel}`);
+              }}
+              onDetectedLocation={(loc) => {
+                setPin({ lat: loc.lat, lng: loc.lng });
+                setAddress(loc.address);
+                setGeoStatus(loc.statusMessage);
+                onLocationResolved?.(loc);
+              }}
+              userLocation={userLocation}
+              centerOn={centerSeq}
+              heightClass="h-64"
             />
           </div>
         </div>

@@ -265,7 +265,7 @@ def create_or_merge_ticket(db: Session, user: User, body: CreateTicketIn) -> dic
     ticket = Ticket(
         id=t_id,
         code=code,
-        ward="Ward 7 - Metro Central",
+        ward="Ward 7 - Central Delhi",
         issue_type=body.issue_type,
         title=body.title,
         short_description=body.short_description,
@@ -422,7 +422,7 @@ def scoreboard(db: Session = Depends(get_db)) -> dict[str, Any]:
 
 @app.post("/api/webhook/whatsapp")
 def whatsapp_webhook(payload: dict[str, Any], db: Session = Depends(get_db)) -> dict[str, Any]:
-    phone = str(payload.get("from", "+15550100999"))
+    phone = str(payload.get("from", "+919811099999"))
     user = db.scalars(select(User).where(User.phone == phone)).first()
     if user is None:
         user = User(id=f"usr-wa-{secrets.token_hex(3)}", phone=phone, name=f"WhatsApp {phone[-4:]}", role="citizen")
@@ -434,8 +434,8 @@ def whatsapp_webhook(payload: dict[str, Any], db: Session = Depends(get_db)) -> 
         title="WhatsApp Street Report",
         short_description=str(payload.get("caption", "Reported via WhatsApp")),
         severity=4,
-        lat=float(loc.get("latitude", 40.7142)),
-        lng=float(loc.get("longitude", -74.0051)),
+        lat=float(loc.get("latitude", 28.6315)),
+        lng=float(loc.get("longitude", 77.2167)),
         address=str(loc.get("address", "Ward 7 Shared Pin")),
     )
     res = create_or_merge_ticket(db, user, body)

@@ -4,6 +4,7 @@ import { Sidebar } from "./components/Sidebar";
 import { OtpLoginModal } from "./components/OtpLoginModal";
 import { OfflineIndicator } from "./components/PWAInstall";
 import { apiJson } from "./lib/api";
+import { detectCurrentLocation, DetectedLocation } from "./lib/geo";
 import {
   AnalyticsPayload,
   ApiNotification,
@@ -38,6 +39,45 @@ export default function App() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [activeWardLabel, setActiveWardLabel] = useState("Ward 7 - Central Delhi");
+  const [userLocation, setUserLocation] = useState<{
+    lat: number;
+    lng: number;
+    accuracyMeters?: number | null;
+  } | null>(null);
+  const [locating, setLocating] = useState(false);
+
+  const applyDetectedLocation = useCallback((loc: DetectedLocation) => {
+    if (loc.source === "gps" || loc.countryCode === "IN") {
+      setUserLocation({
+        lat: loc.lat,
+        lng: loc.lng,
+        accuracyMeters: loc.accuracyMeters,
+      });
+      if (loc.wardLabel) {
+        setActiveWardLabel(loc.wardLabel);
+      }
+    }
+  }, []);
+
+  const handleDetectLocation = useCallback(async () => {
+    setLocating(true);
+    try {
+      const loc = await detectCurrentLocation();
+      setUserLocation({
+        lat: loc.lat,
+        lng: loc.lng,
+        accuracyMeters: loc.accuracyMeters,
+      });
+      if (loc.countryCode === "IN" || loc.source === "gps") {
+        setActiveWardLabel(loc.wardLabel || "India Civic Network");
+      } else {
+        setActiveWardLabel(`${loc.city} (${loc.countryCode}) • India View`);
+      }
+    } finally {
+      setLocating(false);
+    }
+  }, []);
 
   const refreshAll = useCallback(async () => {
     try {
@@ -72,7 +112,8 @@ export default function App() {
       setActivePath("ticket-tracker-and-timeline");
     }
     refreshAll();
-  }, [refreshAll]);
+    detectCurrentLocation().then(applyDetectedLocation).catch(() => {});
+  }, [refreshAll, applyDetectedLocation]);
 
   const handleNavigate = (path: ViewPath, ticketId?: string) => {
     setActivePath(path);
@@ -173,6 +214,9 @@ export default function App() {
         onMarkRead={handleMarkRead}
         mobileMenuOpen={mobileMenuOpen}
         onToggleMobileMenu={() => setMobileMenuOpen((v) => !v)}
+        activeWardLabel={activeWardLabel}
+        locating={locating}
+        onDetectLocation={handleDetectLocation}
       />
 
       <Sidebar
@@ -232,6 +276,8 @@ export default function App() {
 
                 {activePath === "ai-camera-studio" && (
                   <AiCameraStudioView
+                    userLocation={userLocation}
+                    onLocationResolved={applyDetectedLocation}
                     onSendToComplaint={(draft) => {
                       setPrefillDraft(draft);
                       handleNavigate("complaint-generator-and-sla-routing");
@@ -259,6 +305,9 @@ export default function App() {
                     selectedTicketId={selectedTicketId}
                     onSelectTicket={setSelectedTicketId}
                     onNavigate={handleNavigate}
+                    activeWardLabel={activeWardLabel}
+                    userLocation={userLocation}
+                    onLocationResolved={applyDetectedLocation}
                   />
                 )}
 

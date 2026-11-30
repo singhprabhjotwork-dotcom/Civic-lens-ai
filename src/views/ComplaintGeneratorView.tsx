@@ -62,10 +62,10 @@ export const ComplaintGeneratorView: React.FC<ComplaintGeneratorViewProps> = ({
     prefill?.title || "Pothole & Roadway Hazard"
   );
   const [address, setAddress] = useState(
-    prefill?.address || "Oakridge Ave & 14th St"
+    prefill?.address || "Janpath Marg & Outer Circle, Connaught Place"
   );
-  const [lat, setLat] = useState<number>(prefill?.lat || 40.7142);
-  const [lng, setLng] = useState<number>(prefill?.lng || -74.0051);
+  const [lat, setLat] = useState<number>(prefill?.lat || 28.6315);
+  const [lng, setLng] = useState<number>(prefill?.lng || 77.2167);
   const [severity, setSeverity] = useState<number>(prefill?.severity || 4);
   const [sensitiveSite, setSensitiveSite] = useState<boolean>(
     prefill?.sensitiveSiteVisible || false
@@ -76,7 +76,7 @@ export const ComplaintGeneratorView: React.FC<ComplaintGeneratorViewProps> = ({
   );
   const [complaintDraft, setComplaintDraft] = useState(
     prefill?.complaintDraft ||
-      `To: Public Works & Roads — Ward 7 Operations\nSubject: Citizen Hazard Report at Oakridge Ave & 14th St\nAssessment: Deep roadway defect posing safety hazard to commuters.\nAction Requested: Dispatch field crew within SLA window and upload after-repair proof.`
+      `To: Public Works & Roads — Ward 7 Operations\nSubject: Citizen Hazard Report at Janpath Marg & Outer Circle\nAssessment: Deep roadway defect posing safety hazard to commuters.\nAction Requested: Dispatch field crew within SLA window and upload after-repair proof.`
   );
 
   const [submitting, setSubmitting] = useState(false);

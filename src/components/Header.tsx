@@ -14,6 +14,9 @@ interface HeaderProps {
   onMarkRead: (id: string) => void;
   mobileMenuOpen: boolean;
   onToggleMobileMenu: () => void;
+  activeWardLabel: string;
+  locating: boolean;
+  onDetectLocation: () => void;
 }
 
 export const Header: React.FC<HeaderProps> = ({
@@ -26,6 +29,9 @@ export const Header: React.FC<HeaderProps> = ({
   onMarkRead,
   mobileMenuOpen,
   onToggleMobileMenu,
+  activeWardLabel,
+  locating,
+  onDetectLocation,
 }) => {
   const [notifOpen, setNotifOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
@@ -92,15 +98,23 @@ export const Header: React.FC<HeaderProps> = ({
           </div>
         </button>
 
-        <div className="hidden xl:flex items-center gap-2 px-3 py-1 rounded-full bg-surface-container-high/60">
+        <button
+          type="button"
+          onClick={onDetectLocation}
+          title="Click to detect your current Indian location"
+          className="hidden xl:flex items-center gap-2 px-3 py-1 rounded-full bg-surface-container-high/60 hover:bg-surface-container-high transition-colors"
+        >
           <span className="relative flex h-2 w-2">
             <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-tertiary opacity-75" />
             <span className="relative inline-flex rounded-full h-2 w-2 bg-tertiary" />
           </span>
           <span className="text-[11px] font-medium text-on-surface-variant whitespace-nowrap">
-            Ward 7 - Metro Central • Live Civic Network
+            {locating ? "Detecting location..." : `${activeWardLabel} • India Civic Network`}
           </span>
-        </div>
+          <span className="material-symbols-outlined text-xs text-tertiary">
+            my_location
+          </span>
+        </button>
       </div>
 
       <div className="flex items-center gap-2.5 sm:gap-3.5 shrink-0">

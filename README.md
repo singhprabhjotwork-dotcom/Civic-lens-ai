@@ -13,7 +13,7 @@ Civic Lens AI is an end-to-end AI civic issue reporting, spatial deduplication, 
    ```bash
    make dev
    ```
-   The prototype automatically initializes SQLite (`civic_lens.db`), seeds `Ward 7 - Metro Central` (4 departments, 7 role accounts, 25 realistic tickets across varied ages and SLA states), mounts all REST APIs, and serves the PWA frontend on `http://localhost:3000`.
+   The prototype automatically initializes SQLite (`civic_lens.db`), seeds `Ward 7 - Central Delhi` (4 departments, 7 role accounts, 25 realistic tickets across varied ages and SLA states), mounts all REST APIs, and serves the PWA frontend on `http://localhost:3000`.
 
 ## Architecture
 
@@ -60,10 +60,10 @@ This launches:
 
 ## Demo Phone OTP Accounts
 
-- Citizen: `+15550100402`
-- Field Officer: `+15550101001`
-- Senior Officer: `+15550102001`
-- Admin / Commissioner: `+15550109001`
+- Citizen (Aarav Sharma): `+919811010402`
+- Field Officer (Rajesh Kumar): `+919811020001`
+- Senior Officer (Meera Deshmukh): `+919811030001`
+- Admin / Commissioner (Siddharth Rao): `+919811090001`
 
 In console mode (`OTP_PROVIDER=console`), the 6-digit OTP code is printed to server logs and returned as a dev hint in the login dialog.
 
