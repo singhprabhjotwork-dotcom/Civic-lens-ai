@@ -7,7 +7,7 @@ import {
   IssueType,
   SLA_ROUTING_TABLE,
   TicketLifecycleStatus,
-} from "./config";
+} from "./config.ts";
 
 const dbPath = process.env.DATABASE_PATH
   ? path.resolve(process.env.DATABASE_PATH)
