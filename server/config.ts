@@ -87,8 +87,29 @@ export const INDIA_BOUNDS = {
   maxLng: 97.5,
 };
 
+function resolveOtpProvider(): "msg91" | "2factor" | "twilio" | "unconfigured" {
+  const explicit = String(process.env.OTP_PROVIDER || "")
+    .trim()
+    .toLowerCase();
+  if (explicit === "msg91" || explicit === "2factor" || explicit === "twilio") {
+    return explicit;
+  }
+  if (process.env.MSG91_AUTH_KEY && process.env.MSG91_TEMPLATE_ID) return "msg91";
+  if (process.env.TWOFACTOR_API_KEY) return "2factor";
+  if (
+    process.env.TWILIO_ACCOUNT_SID &&
+    process.env.TWILIO_AUTH_TOKEN &&
+    process.env.TWILIO_FROM_NUMBER
+  ) {
+    return "twilio";
+  }
+  return "unconfigured";
+}
+
 export const CONFIG = {
   port: Number(process.env.PORT || 3000),
+  isProduction:
+    process.env.NODE_ENV === "production" || Boolean(process.env.VERCEL),
   mergeRadiusMeters: Number(process.env.MERGE_RADIUS_M || 50),
   model: process.env.MODEL || "gemini-4-hydrogen",
   anthropicApiKey: process.env.ANTHROPIC_API_KEY || "",
@@ -97,7 +118,21 @@ export const CONFIG = {
   uploadDir:
     process.env.UPLOAD_DIR ||
     (process.env.VERCEL ? "/tmp/uploads" : "./uploads"),
-  otpProvider: process.env.OTP_PROVIDER || "console",
+  otpProvider: resolveOtpProvider(),
+  otpExpirySeconds: 300,
+  otpResendCooldownSeconds: 30,
+  otpMaxAttempts: 5,
+  msg91AuthKey: process.env.MSG91_AUTH_KEY || "",
+  msg91TemplateId: process.env.MSG91_TEMPLATE_ID || "",
+  msg91SenderId: process.env.MSG91_SENDER_ID || "CIVCLN",
+  twoFactorApiKey: process.env.TWOFACTOR_API_KEY || "",
+  twoFactorTemplateName: process.env.TWOFACTOR_TEMPLATE_NAME || "",
+  twilioAccountSid: process.env.TWILIO_ACCOUNT_SID || "",
+  twilioAuthToken: process.env.TWILIO_AUTH_TOKEN || "",
+  twilioFromNumber: process.env.TWILIO_FROM_NUMBER || "",
+  adminPhone:
+    validateIndianPhone(process.env.ADMIN_PHONE || "9473342939") ||
+    "+919473342939",
   notifyProvider: process.env.NOTIFY_PROVIDER || "console",
   whatsappVerifyToken: process.env.WHATSAPP_VERIFY_TOKEN || "civic_lens_wa_verify",
   jwtSecret:

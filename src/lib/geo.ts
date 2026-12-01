@@ -38,6 +38,7 @@ export interface DetectedLocation {
   postcode: string;
   countryCode: string;
   source: "gps" | "network" | "fallback";
+  gpsBlockedInFrame?: boolean;
   statusMessage: string;
 }
 
@@ -159,7 +160,25 @@ function getPositionPromise(
   });
 }
 
-export async function detectNetworkFallbackLocation(): Promise<DetectedLocation> {
+async function fetchWithTimeoutJson(
+  url: string,
+  ms = 4000
+): Promise<Record<string, unknown> | null> {
+  try {
+    const ctrl = new AbortController();
+    const timer = window.setTimeout(() => ctrl.abort(), ms);
+    const resp = await fetch(url, { signal: ctrl.signal });
+    window.clearTimeout(timer);
+    if (!resp.ok) return null;
+    return (await resp.json()) as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+}
+
+export async function detectNetworkFallbackLocation(
+  gpsBlockedInFrame = false
+): Promise<DetectedLocation> {
   let lat = 28.6315;
   let lng = 77.2167;
   let city = "New Delhi";
@@ -168,69 +187,78 @@ export async function detectNetworkFallbackLocation(): Promise<DetectedLocation>
   let postcode = "110001";
   let source: "network" | "fallback" = "fallback";
 
-  // Try direct browser IP lookup first so we resolve the user's real browser IP
-  // rather than the cloud hosting region's IP.
-  try {
-    const ctrl = new AbortController();
-    const timer = window.setTimeout(() => ctrl.abort(), 4500);
-    const resp = await fetch("https://ipwho.is/", { signal: ctrl.signal });
-    window.clearTimeout(timer);
-    if (resp.ok) {
-      const data = (await resp.json()) as {
-        success?: boolean;
-        latitude?: number;
-        longitude?: number;
-        city?: string;
-        region?: string;
-        country_code?: string;
-        postal?: string;
-      };
+  // 1. Browser-direct geojs.io (uses visitor's actual IP, CORS enabled)
+  const g1 = await fetchWithTimeoutJson("https://get.geojs.io/v1/ip/geo.json");
+  if (
+    g1 &&
+    Number.isFinite(Number(g1.latitude)) &&
+    Number.isFinite(Number(g1.longitude))
+  ) {
+    lat = Number(Number(g1.latitude).toFixed(6));
+    lng = Number(Number(g1.longitude).toFixed(6));
+    city = String(g1.city || city);
+    region = String(g1.region || region);
+    countryCode = String(g1.country_code || "IN").toUpperCase();
+    source = "network";
+  } else {
+    // 2. Browser-direct ipwho.is
+    const g2 = await fetchWithTimeoutJson("https://ipwho.is/");
+    if (
+      g2 &&
+      g2.success === true &&
+      Number.isFinite(Number(g2.latitude)) &&
+      Number.isFinite(Number(g2.longitude))
+    ) {
+      lat = Number(Number(g2.latitude).toFixed(6));
+      lng = Number(Number(g2.longitude).toFixed(6));
+      city = String(g2.city || city);
+      region = String(g2.region || region);
+      countryCode = String(g2.country_code || "IN").toUpperCase();
+      postcode = String(g2.postal || "");
+      source = "network";
+    } else {
+      // 3. Browser-direct ipinfo.io
+      const g3 = await fetchWithTimeoutJson("https://ipinfo.io/json");
+      const locParts = typeof g3?.loc === "string" ? g3.loc.split(",") : [];
       if (
-        data.success &&
-        typeof data.latitude === "number" &&
-        typeof data.longitude === "number"
+        g3 &&
+        locParts.length === 2 &&
+        Number.isFinite(Number(locParts[0])) &&
+        Number.isFinite(Number(locParts[1]))
       ) {
-        lat = Number(data.latitude.toFixed(6));
-        lng = Number(data.longitude.toFixed(6));
-        city = data.city || city;
-        region = data.region || region;
-        countryCode = (data.country_code || "IN").toUpperCase();
-        postcode = data.postal || "";
+        lat = Number(Number(locParts[0]).toFixed(6));
+        lng = Number(Number(locParts[1]).toFixed(6));
+        city = String(g3.city || city);
+        region = String(g3.region || region);
+        countryCode = String(g3.country || "IN").toUpperCase();
+        postcode = String(g3.postal || "");
         source = "network";
+      } else {
+        // 4. Server proxy IP cascade (/api/geo/detect)
+        const srv = await fetchWithTimeoutJson("/api/geo/detect", 5000);
+        if (srv && Number.isFinite(Number(srv.lat)) && Number.isFinite(Number(srv.lng))) {
+          lat = Number(srv.lat);
+          lng = Number(srv.lng);
+          city = String(srv.city || city);
+          region = String(srv.region || region);
+          countryCode = String(srv.countryCode || "IN").toUpperCase();
+          postcode = String(srv.postcode || "");
+          source = srv.source === "network" ? "network" : "fallback";
+        }
       }
-    }
-  } catch {
-    // Fall back to server proxy IP detection
-    try {
-      const srv = await fetch("/api/geo/detect");
-      if (srv.ok) {
-        const data = (await srv.json()) as {
-          lat: number;
-          lng: number;
-          city: string;
-          region: string;
-          countryCode: string;
-          postcode: string;
-          source: "network" | "fallback";
-        };
-        lat = data.lat;
-        lng = data.lng;
-        city = data.city;
-        region = data.region;
-        countryCode = data.countryCode;
-        postcode = data.postcode;
-        source = data.source;
-      }
-    } catch {
-      // keep default New Delhi center
     }
   }
 
   const rev = await reverseGeocodeIndia(lat, lng);
   const resolvedCity = rev.city || city;
   const resolvedState = rev.state || region;
+  const resolvedCountry = rev.countryCode || countryCode;
   const wardLabel =
     rev.wardLabel || `${resolvedCity}${resolvedState ? `, ${resolvedState}` : ""}`;
+
+  const frameNote = gpsBlockedInFrame
+    ? "Preview frame blocked hardware GPS — "
+    : "";
 
   return {
     lat,
@@ -241,17 +269,19 @@ export async function detectNetworkFallbackLocation(): Promise<DetectedLocation>
     city: resolvedCity,
     state: resolvedState,
     postcode: rev.postcode || postcode,
-    countryCode: rev.countryCode || countryCode,
+    countryCode: resolvedCountry,
     source,
+    gpsBlockedInFrame,
     statusMessage:
       source === "network"
-        ? `Detected via network (${resolvedCity}${resolvedState ? `, ${resolvedState}` : ""}) — drag pin or search for street precision`
-        : `Centered on Ward 7 - Central Delhi (enable browser GPS or search any Indian PIN/address)`,
+        ? `${frameNote}Detected via network (${resolvedCity}${resolvedState ? `, ${resolvedState}` : ""}). Open in a full tab for street-level GPS or search/drag pin.`
+        : `${frameNote}Centered on Central Delhi default — allow location in a full browser tab or search your Indian PIN/city.`,
   };
 }
 
 export async function detectCurrentLocation(): Promise<DetectedLocation> {
-  // 1. Try high-accuracy device GPS
+  let gpsBlockedInFrame = false;
+
   if (typeof navigator !== "undefined" && navigator.geolocation) {
     try {
       const pos = await getPositionPromise({
@@ -274,12 +304,14 @@ export async function detectCurrentLocation(): Promise<DetectedLocation> {
         postcode: rev.postcode,
         countryCode: rev.countryCode,
         source: "gps",
+        gpsBlockedInFrame: false,
         statusMessage: `Live GPS locked (±${accuracyMeters}m) • ${rev.wardLabel}`,
       };
     } catch (err) {
       const geoErr = err as GeolocationPositionError;
-      // 2. If not explicitly denied by permissions policy, try Wi-Fi / network GPS
-      if (geoErr?.code !== 1) {
+      if (geoErr?.code === 1) {
+        gpsBlockedInFrame = true;
+      } else {
         try {
           const pos = await getPositionPromise({
             enableHighAccuracy: false,
@@ -301,15 +333,17 @@ export async function detectCurrentLocation(): Promise<DetectedLocation> {
             postcode: rev.postcode,
             countryCode: rev.countryCode,
             source: "gps",
+            gpsBlockedInFrame: false,
             statusMessage: `Location locked (±${accuracyMeters}m) • ${rev.wardLabel}`,
           };
-        } catch {
-          // proceed to IP network fallback
+        } catch (err2) {
+          if ((err2 as GeolocationPositionError)?.code === 1) {
+            gpsBlockedInFrame = true;
+          }
         }
       }
     }
   }
 
-  // 3. Automatic IP / network geolocation fallback (works inside embedded preview frames)
-  return detectNetworkFallbackLocation();
+  return detectNetworkFallbackLocation(gpsBlockedInFrame);
 }

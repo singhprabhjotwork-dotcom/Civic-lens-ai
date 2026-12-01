@@ -174,32 +174,243 @@ export const storageProvider: StorageProvider =
     : new LocalDiskStorageProvider(CONFIG.uploadDir);
 
 // ============================================================================
-// 2. OTP Provider (Console dev default + Twilio/MSG91 Pilot Interface)
+// 2. OTP Provider (Real SMS Only: MSG91 / 2Factor.in / Twilio)
 // ============================================================================
 
-export interface OtpProvider {
-  sendOtp(phone: string, code: string): Promise<{ delivered: boolean; devCode?: string }>;
+export class OtpDeliveryError extends Error {
+  public readonly statusCode: number;
+  public readonly code: string;
+
+  constructor(message: string, code = "SMS_DELIVERY_FAILED", statusCode = 502) {
+    super(message);
+    this.name = "OtpDeliveryError";
+    this.code = code;
+    this.statusCode = statusCode;
+  }
 }
 
-class ConsoleOtpProvider implements OtpProvider {
+export interface OtpProvider {
+  readonly name: string;
+  sendOtp(
+    phone: string,
+    code: string
+  ): Promise<{ delivered: boolean; provider: string }>;
+}
+
+class UnconfiguredOtpProvider implements OtpProvider {
+  public readonly name = "unconfigured";
+
+  async sendOtp(_phone: string, _code: string): Promise<{ delivered: boolean; provider: string }> {
+    throw new OtpDeliveryError(
+      "SMS OTP gateway is not configured on the server yet. Set OTP_PROVIDER (msg91, 2factor, or twilio) and your SMS provider credentials in environment variables to deliver real OTPs to mobile phones.",
+      "SMS_PROVIDER_NOT_CONFIGURED",
+      503
+    );
+  }
+}
+
+class Msg91OtpProvider implements OtpProvider {
+  public readonly name = "msg91";
+
   async sendOtp(phone: string, code: string) {
-    console.log(`[OTP:Console] Phone=${phone} VerificationCode=${code} (expires in 5m)`);
-    return { delivered: true, devCode: code };
+    const authKey = CONFIG.msg91AuthKey.trim();
+    const templateId = CONFIG.msg91TemplateId.trim();
+    if (!authKey || !templateId) {
+      throw new OtpDeliveryError(
+        "MSG91 SMS provider is selected, but MSG91_AUTH_KEY or MSG91_TEMPLATE_ID is missing.",
+        "SMS_PROVIDER_NOT_CONFIGURED",
+        503
+      );
+    }
+
+    // MSG91 expects Indian numbers in 91XXXXXXXXXX format (no leading +)
+    const mobile = phone.replace(/^\+/, "");
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 10_000);
+
+    try {
+      const resp = await fetch("https://control.msg91.com/api/v5/otp", {
+        method: "POST",
+        headers: {
+          authkey: authKey,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          template_id: templateId,
+          mobile,
+          otp: code,
+          otp_expiry: Math.ceil(CONFIG.otpExpirySeconds / 60),
+          ...(CONFIG.msg91SenderId ? { sender: CONFIG.msg91SenderId } : {}),
+        }),
+        signal: controller.signal,
+      });
+
+      const bodyText = await resp.text();
+      let parsed: Record<string, unknown> = {};
+      try {
+        parsed = JSON.parse(bodyText) as Record<string, unknown>;
+      } catch {
+        // non-JSON upstream response
+      }
+
+      if (!resp.ok || parsed.type === "error") {
+        const msg =
+          typeof parsed.message === "string" && parsed.message
+            ? parsed.message
+            : `SMS gateway error (HTTP ${resp.status})`;
+        throw new OtpDeliveryError(
+          `Failed to dispatch SMS OTP via MSG91: ${msg}`,
+          "SMS_DELIVERY_FAILED",
+          502
+        );
+      }
+
+      return { delivered: true, provider: "msg91" };
+    } catch (err) {
+      if (err instanceof OtpDeliveryError) throw err;
+      throw new OtpDeliveryError(
+        err instanceof Error && err.name === "AbortError"
+          ? "SMS gateway request timed out. Please try again."
+          : "Unable to reach SMS gateway. Please try again shortly.",
+        "SMS_DELIVERY_FAILED",
+        502
+      );
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+}
+
+class TwoFactorOtpProvider implements OtpProvider {
+  public readonly name = "2factor";
+
+  async sendOtp(phone: string, code: string) {
+    const apiKey = CONFIG.twoFactorApiKey.trim();
+    if (!apiKey) {
+      throw new OtpDeliveryError(
+        "2Factor SMS provider is selected, but TWOFACTOR_API_KEY is missing.",
+        "SMS_PROVIDER_NOT_CONFIGURED",
+        503
+      );
+    }
+
+    const templateSeg = CONFIG.twoFactorTemplateName.trim()
+      ? `/${encodeURIComponent(CONFIG.twoFactorTemplateName.trim())}`
+      : "";
+    // phone is pre-validated to ^\+91[6-9]\d{9}$ so passing it cleanly avoids %2B proxy issues
+    const url = `https://2factor.in/API/V1/${encodeURIComponent(
+      apiKey
+    )}/SMS/${phone}/${encodeURIComponent(code)}${templateSeg}`;
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 10_000);
+    try {
+      const resp = await fetch(url, { method: "GET", signal: controller.signal });
+      const bodyText = await resp.text();
+      let data: { Status?: string; Details?: string } = {};
+      try {
+        data = JSON.parse(bodyText) as { Status?: string; Details?: string };
+      } catch {
+        // non-JSON upstream response
+      }
+      if (!resp.ok || data.Status !== "Success") {
+        throw new OtpDeliveryError(
+          `Failed to dispatch SMS OTP via 2Factor: ${data.Details || `HTTP ${resp.status}`}`,
+          "SMS_DELIVERY_FAILED",
+          502
+        );
+      }
+      return { delivered: true, provider: "2factor" };
+    } catch (err) {
+      if (err instanceof OtpDeliveryError) throw err;
+      throw new OtpDeliveryError(
+        err instanceof Error && err.name === "AbortError"
+          ? "2Factor SMS gateway request timed out. Please try again."
+          : "Unable to reach 2Factor SMS gateway. Please try again shortly.",
+        "SMS_DELIVERY_FAILED",
+        502
+      );
+    } finally {
+      clearTimeout(timer);
+    }
   }
 }
 
 class TwilioOtpProvider implements OtpProvider {
+  public readonly name = "twilio";
+
   async sendOtp(phone: string, code: string) {
-    console.log(`[OTP:Twilio-Pilot] Dispatched SMS OTP to ${phone}`);
-    // In production, call Twilio/MSG91 REST API with process.env.TWILIO_*
-    return { delivered: true, devCode: process.env.NODE_ENV !== "production" ? code : undefined };
+    const sid = CONFIG.twilioAccountSid.trim();
+    const token = CONFIG.twilioAuthToken.trim();
+    const from = CONFIG.twilioFromNumber.trim();
+    if (!sid || !token || !from) {
+      throw new OtpDeliveryError(
+        "Twilio SMS provider is selected, but TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, or TWILIO_FROM_NUMBER is missing.",
+        "SMS_PROVIDER_NOT_CONFIGURED",
+        503
+      );
+    }
+
+    const auth = Buffer.from(`${sid}:${token}`).toString("base64");
+    const form = new URLSearchParams({
+      To: phone,
+      From: from,
+      Body: `Your Civic Lens AI verification code is ${code}. Valid for 5 minutes. Do not share this OTP.`,
+    });
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 10_000);
+    try {
+      const resp = await fetch(
+        `https://api.twilio.com/2010-04-01/Accounts/${encodeURIComponent(sid)}/Messages.json`,
+        {
+          method: "POST",
+          headers: {
+            Authorization: `Basic ${auth}`,
+            "Content-Type": "application/x-www-form-urlencoded",
+          },
+          body: form.toString(),
+          signal: controller.signal,
+        }
+      );
+      const data = (await resp.json().catch(() => ({}))) as {
+        message?: string;
+      };
+      if (!resp.ok) {
+        throw new OtpDeliveryError(
+          `Failed to dispatch SMS OTP via Twilio: ${data.message || `HTTP ${resp.status}`}`,
+          "SMS_DELIVERY_FAILED",
+          502
+        );
+      }
+      return { delivered: true, provider: "twilio" };
+    } catch (err) {
+      if (err instanceof OtpDeliveryError) throw err;
+      throw new OtpDeliveryError(
+        "Unable to reach Twilio SMS gateway. Please try again shortly.",
+        "SMS_DELIVERY_FAILED",
+        502
+      );
+    } finally {
+      clearTimeout(timer);
+    }
   }
 }
 
-export const otpProvider: OtpProvider =
-  CONFIG.otpProvider === "twilio" || CONFIG.otpProvider === "msg91"
-    ? new TwilioOtpProvider()
-    : new ConsoleOtpProvider();
+function createOtpProvider(): OtpProvider {
+  switch (CONFIG.otpProvider) {
+    case "msg91":
+      return new Msg91OtpProvider();
+    case "2factor":
+      return new TwoFactorOtpProvider();
+    case "twilio":
+      return new TwilioOtpProvider();
+    default:
+      return new UnconfiguredOtpProvider();
+  }
+}
+
+export const otpProvider: OtpProvider = createOtpProvider();
 
 // ============================================================================
 // 3. Notify Provider (Console / SMS / WhatsApp + DB Persistence)

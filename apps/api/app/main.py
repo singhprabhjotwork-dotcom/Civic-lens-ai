@@ -11,10 +11,11 @@ from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.config import SLA_ROUTING_TABLE, VALID_TRANSITIONS, settings
+from app.config import SLA_ROUTING_TABLE, VALID_TRANSITIONS, settings, validate_indian_phone
 from app.database import get_db, init_db
 from app.models import Department, Notification, OtpCode, Photo, StatusEvent, Ticket, TicketReport, User
 from app.providers import (
+    OtpDeliveryError,
     analyze_civic_photo_with_claude,
     compare_before_after_with_claude,
     get_notify_provider,
@@ -76,52 +77,134 @@ def health() -> dict[str, Any]:
 
 @app.post("/api/auth/request-otp")
 def request_otp(body: RequestOtpIn, db: Session = Depends(get_db)) -> dict[str, Any]:
-    code = f"{secrets.randbelow(900000) + 100000}"
-    now = datetime.now(timezone.utc)
-    db.add(
-        OtpCode(
-            id=f"otp-{secrets.token_hex(4)}",
-            phone=body.phone,
-            code_hash=hash_otp(body.phone, code),
-            expires_at=now + timedelta(minutes=5),
-            attempts=0,
-            consumed=False,
-            created_at=now,
+    phone = validate_indian_phone(body.phone)
+    if not phone:
+        raise HTTPException(
+            status_code=400,
+            detail="Enter a valid 10-digit Indian mobile number with +91 country code.",
         )
+
+    existing_user = db.scalars(select(User).where(User.phone == phone)).first()
+    is_super_admin = phone == settings.admin_phone
+    portal = body.loginPortal
+    if portal == "admin" and not (is_super_admin or (existing_user and existing_user.role == "admin")):
+        raise HTTPException(status_code=403, detail="This mobile number is not authorized for Administrator access.")
+    if portal == "officer" and (existing_user is None or existing_user.role != "officer"):
+        raise HTTPException(status_code=403, detail="This mobile number is not authorized as a Municipal Officer.")
+    if portal == "senior_officer" and (existing_user is None or existing_user.role != "senior_officer"):
+        raise HTTPException(status_code=403, detail="This mobile number is not authorized as a Senior Officer.")
+    if portal == "citizen" and (is_super_admin or (existing_user is not None and existing_user.role != "citizen")):
+        raise HTTPException(status_code=403, detail="Staff and Administrator accounts must sign in on their designated tab.")
+
+    now = datetime.now(timezone.utc)
+    latest = db.scalars(
+        select(OtpCode)
+        .where(OtpCode.phone == phone, OtpCode.consumed.is_(False))
+        .order_by(OtpCode.created_at.desc())
+    ).first()
+    if latest is not None:
+        created = latest.created_at if latest.created_at.tzinfo else latest.created_at.replace(tzinfo=timezone.utc)
+        elapsed = (now - created).total_seconds()
+        if elapsed < settings.otp_resend_cooldown_seconds:
+            wait_s = max(1, int(settings.otp_resend_cooldown_seconds - elapsed))
+            raise HTTPException(
+                status_code=429,
+                detail=f"Please wait {wait_s}s before requesting a new OTP.",
+            )
+
+    # Invalidate prior unconsumed OTPs
+    for prev in db.scalars(select(OtpCode).where(OtpCode.phone == phone, OtpCode.consumed.is_(False))).all():
+        prev.consumed = True
+
+    code = f"{secrets.randbelow(900000) + 100000}"
+    otp_row = OtpCode(
+        id=f"otp-{secrets.token_hex(4)}",
+        phone=phone,
+        code_hash=hash_otp(phone, code),
+        expires_at=now + timedelta(seconds=settings.otp_expiry_seconds),
+        attempts=0,
+        consumed=False,
+        created_at=now,
     )
+    db.add(otp_row)
     db.commit()
-    dev_code = get_otp_provider().send_otp(body.phone, code)
-    return {"delivered": True, "expiresInSeconds": 300, "devCode": dev_code}
+
+    try:
+        get_otp_provider().send_otp(phone, code)
+    except OtpDeliveryError as exc:
+        otp_row.consumed = True
+        db.commit()
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+    return {
+        "delivered": True,
+        "expiresInSeconds": settings.otp_expiry_seconds,
+        "cooldownSeconds": settings.otp_resend_cooldown_seconds,
+    }
 
 
 @app.post("/api/auth/verify-otp")
 def verify_otp(body: VerifyOtpIn, response: Response, db: Session = Depends(get_db)) -> dict[str, Any]:
+    phone = validate_indian_phone(body.phone)
+    if not phone:
+        raise HTTPException(status_code=400, detail="Valid +91 Indian mobile number is required.")
+
     otp_row = db.scalars(
         select(OtpCode)
-        .where(OtpCode.phone == body.phone, OtpCode.consumed.is_(False))
+        .where(OtpCode.phone == phone, OtpCode.consumed.is_(False))
         .order_by(OtpCode.created_at.desc())
     ).first()
     now = datetime.now(timezone.utc)
     if otp_row is None:
-        raise HTTPException(status_code=400, detail="No active OTP found.")
+        raise HTTPException(status_code=400, detail="No active OTP found. Request a new code.")
     exp = otp_row.expires_at if otp_row.expires_at.tzinfo else otp_row.expires_at.replace(tzinfo=timezone.utc)
     if exp < now:
-        raise HTTPException(status_code=400, detail="OTP expired.")
-    if otp_row.code_hash != hash_otp(body.phone, body.code):
+        otp_row.consumed = True
+        db.commit()
+        raise HTTPException(status_code=400, detail="OTP expired after 5 minutes.")
+    if otp_row.attempts >= settings.otp_max_attempts:
+        otp_row.consumed = True
+        db.commit()
+        raise HTTPException(status_code=429, detail="Maximum attempts exceeded. Request a new OTP.")
+    if otp_row.code_hash != hash_otp(phone, body.code):
         otp_row.attempts += 1
+        if otp_row.attempts >= settings.otp_max_attempts:
+            otp_row.consumed = True
         db.commit()
         raise HTTPException(status_code=401, detail="Invalid OTP code.")
 
     otp_row.consumed = True
-    user = db.scalars(select(User).where(User.phone == body.phone)).first()
+    is_super_admin = phone == settings.admin_phone
+    raw_name = (body.name or "").strip()[:80]
+    user = db.scalars(select(User).where(User.phone == phone)).first()
+    portal = body.loginPortal
+    if portal == "admin" and not (is_super_admin or (user is not None and user.role == "admin")):
+        db.commit()
+        raise HTTPException(status_code=403, detail="This mobile number is not authorized for Administrator access.")
+    if portal == "officer" and (user is None or user.role != "officer"):
+        db.commit()
+        raise HTTPException(status_code=403, detail="This mobile number is not authorized as a Municipal Officer.")
+    if portal == "senior_officer" and (user is None or user.role != "senior_officer"):
+        db.commit()
+        raise HTTPException(status_code=403, detail="This mobile number is not authorized as a Senior Officer.")
+    if portal == "citizen" and (is_super_admin or (user is not None and user.role != "citizen")):
+        db.commit()
+        raise HTTPException(status_code=403, detail="Staff and Administrator accounts must sign in on their designated tab.")
+
     if user is None:
+        assigned_role = "admin" if is_super_admin else "citizen"
         user = User(
             id=f"usr-{secrets.token_hex(4)}",
-            phone=body.phone,
-            name=f"Citizen ({body.phone[-4:]})",
-            role="citizen",
+            phone=phone,
+            name=raw_name if len(raw_name) >= 2 else ("Super Administrator" if is_super_admin else f"Citizen ({phone[-4:]})"),
+            role=assigned_role,
         )
         db.add(user)
+    else:
+        if is_super_admin and user.role != "admin":
+            user.role = "admin"
+        if len(raw_name) >= 2 and (user.role == "citizen" or user.name in ("Super Administrator",)):
+            user.name = raw_name
     db.commit()
 
     token = jwt.encode(

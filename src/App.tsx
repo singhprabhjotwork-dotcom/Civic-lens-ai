@@ -23,6 +23,7 @@ import { LiveGisMapView } from "./views/LiveGisMapView";
 import { TicketTrackerView } from "./views/TicketTrackerView";
 import { AiVerificationStudioView } from "./views/AiVerificationStudioView";
 import { AuthorityOpsView } from "./views/AuthorityOpsView";
+import { AdminDashboardView } from "./views/AdminDashboardView";
 
 export default function App() {
   const [activePath, setActivePath] = useState<ViewPath>("overview-and-landing");
@@ -39,7 +40,8 @@ export default function App() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-  const [activeWardLabel, setActiveWardLabel] = useState("Ward 7 - Central Delhi");
+  const [activeWardLabel, setActiveWardLabel] = useState("India Civic Network");
+  const [detectedLoc, setDetectedLoc] = useState<DetectedLocation | null>(null);
   const [userLocation, setUserLocation] = useState<{
     lat: number;
     lng: number;
@@ -48,15 +50,20 @@ export default function App() {
   const [locating, setLocating] = useState(false);
 
   const applyDetectedLocation = useCallback((loc: DetectedLocation) => {
-    if (loc.source === "gps" || loc.countryCode === "IN") {
+    setDetectedLoc(loc);
+    if (loc.source === "gps" || loc.source === "network") {
       setUserLocation({
         lat: loc.lat,
         lng: loc.lng,
         accuracyMeters: loc.accuracyMeters,
       });
-      if (loc.wardLabel) {
-        setActiveWardLabel(loc.wardLabel);
-      }
+      setActiveWardLabel(
+        loc.countryCode === "IN" || loc.source === "gps"
+          ? loc.wardLabel || `${loc.city}, ${loc.state}`
+          : `${loc.city}, ${loc.countryCode}`
+      );
+    } else {
+      setActiveWardLabel("Ward 7 - Central Delhi");
     }
   }, []);
 
@@ -64,20 +71,11 @@ export default function App() {
     setLocating(true);
     try {
       const loc = await detectCurrentLocation();
-      setUserLocation({
-        lat: loc.lat,
-        lng: loc.lng,
-        accuracyMeters: loc.accuracyMeters,
-      });
-      if (loc.countryCode === "IN" || loc.source === "gps") {
-        setActiveWardLabel(loc.wardLabel || "India Civic Network");
-      } else {
-        setActiveWardLabel(`${loc.city} (${loc.countryCode}) • India View`);
-      }
+      applyDetectedLocation(loc);
     } finally {
       setLocating(false);
     }
-  }, []);
+  }, [applyDetectedLocation]);
 
   const refreshAll = useCallback(async () => {
     try {
@@ -112,8 +110,8 @@ export default function App() {
       setActivePath("ticket-tracker-and-timeline");
     }
     refreshAll();
-    detectCurrentLocation().then(applyDetectedLocation).catch(() => {});
-  }, [refreshAll, applyDetectedLocation]);
+    handleDetectLocation();
+  }, [refreshAll, handleDetectLocation]);
 
   const handleNavigate = (path: ViewPath, ticketId?: string) => {
     setActivePath(path);
@@ -126,6 +124,12 @@ export default function App() {
   const handleLogout = async () => {
     await apiJson("/api/auth/logout", { method: "POST" });
     setCurrentUser(null);
+    if (
+      activePath === "admin-dashboard" ||
+      activePath === "authority-operations-and-escalation"
+    ) {
+      setActivePath("overview-and-landing");
+    }
     await refreshAll();
   };
 
@@ -221,6 +225,7 @@ export default function App() {
 
       <Sidebar
         activePath={activePath}
+        currentUser={currentUser}
         onNavigate={(path) => handleNavigate(path)}
         verifiedRate={verifiedRate}
         mobileOpen={mobileMenuOpen}
@@ -257,9 +262,14 @@ export default function App() {
               <>
                 {activePath === "overview-and-landing" && (
                   <OverviewView
+                    currentUser={currentUser}
                     tickets={tickets}
                     scoreboard={scoreboard}
                     onNavigate={handleNavigate}
+                    activeWardLabel={activeWardLabel}
+                    detectedLoc={detectedLoc}
+                    locating={locating}
+                    onDetectLocation={handleDetectLocation}
                   />
                 )}
 
@@ -277,6 +287,7 @@ export default function App() {
                 {activePath === "ai-camera-studio" && (
                   <AiCameraStudioView
                     userLocation={userLocation}
+                    detectedLoc={detectedLoc}
                     onLocationResolved={applyDetectedLocation}
                     onSendToComplaint={(draft) => {
                       setPrefillDraft(draft);
@@ -290,6 +301,8 @@ export default function App() {
                     currentUser={currentUser}
                     tickets={tickets}
                     prefill={prefillDraft}
+                    detectedLoc={detectedLoc}
+                    activeWardLabel={activeWardLabel}
                     onOpenAuth={() => setAuthModalOpen(true)}
                     onTicketSubmitted={(ticket) => {
                       setSelectedTicketId(ticket.id);
@@ -307,6 +320,7 @@ export default function App() {
                     onNavigate={handleNavigate}
                     activeWardLabel={activeWardLabel}
                     userLocation={userLocation}
+                    detectedLoc={detectedLoc}
                     onLocationResolved={applyDetectedLocation}
                   />
                 )}
@@ -349,6 +363,18 @@ export default function App() {
                     onNavigate={handleNavigate}
                   />
                 )}
+
+                {activePath === "admin-dashboard" && (
+                  <AdminDashboardView
+                    currentUser={currentUser}
+                    tickets={tickets}
+                    onOpenAuth={() => setAuthModalOpen(true)}
+                    onAssignOfficer={handleAssignOfficer}
+                    onChangeStatus={handleChangeStatus}
+                    onRefreshAll={refreshAll}
+                    onNavigate={handleNavigate}
+                  />
+                )}
               </>
             )}
           </div>
@@ -360,6 +386,16 @@ export default function App() {
         onClose={() => setAuthModalOpen(false)}
         onAuthenticated={async (user) => {
           setCurrentUser(user);
+          if (user.role === "admin") {
+            setActivePath("admin-dashboard");
+          } else if (
+            user.role === "officer" ||
+            user.role === "senior_officer"
+          ) {
+            setActivePath("authority-operations-and-escalation");
+          } else {
+            setActivePath("citizen-portal-and-dashboard");
+          }
           await refreshAll();
         }}
       />

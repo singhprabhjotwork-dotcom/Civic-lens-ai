@@ -43,7 +43,6 @@ export const AiVerificationStudioView: React.FC<AiVerificationStudioViewProps> =
   const [afterPreview, setAfterPreview] = useState<string | null>(null);
   const [afterBase64, setAfterBase64] = useState<string | null>(null);
   const [afterMime, setAfterMime] = useState("image/jpeg");
-  const [sampleAfterPath, setSampleAfterPath] = useState(LOCAL_ASSETS.roadAfter);
   const [citizenNote, setCitizenNote] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -81,14 +80,17 @@ export const AiVerificationStudioView: React.FC<AiVerificationStudioViewProps> =
       onOpenAuth();
       return;
     }
+    if (!afterBase64) {
+      setError("Please upload an after-repair photo first.");
+      return;
+    }
     setBusy(true);
     setError(null);
     setSuccessMsg(null);
     try {
       await onUploadAfterPhoto(defaultTicket.id, {
-        photoBase64: afterBase64 || undefined,
+        photoBase64: afterBase64,
         mimeType: afterMime,
-        sampleImagePath: !afterBase64 ? sampleAfterPath : undefined,
       });
       setSuccessMsg(
         "After-repair photo verified and saved. Status moved to Awaiting Citizen — tickets never auto-close without resident confirmation."
@@ -128,7 +130,7 @@ export const AiVerificationStudioView: React.FC<AiVerificationStudioViewProps> =
   };
 
   const displayAfterSrc =
-    afterPreview || defaultTicket.afterPhotoUrl || sampleAfterPath;
+    afterPreview || defaultTicket.afterPhotoUrl || LOCAL_ASSETS.roadAfter;
 
   return (
     <motion.div
@@ -357,18 +359,7 @@ export const AiVerificationStudioView: React.FC<AiVerificationStudioViewProps> =
                     onClick={() => fileRef.current?.click()}
                     className="px-3.5 py-2 rounded-xl bg-surface-container-high hover:bg-surface-bright text-xs font-semibold text-on-surface"
                   >
-                    Choose After Photo
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setAfterPreview(LOCAL_ASSETS.roadAfter);
-                      setAfterBase64(null);
-                      setSampleAfterPath(LOCAL_ASSETS.roadAfter);
-                    }}
-                    className="px-3.5 py-2 rounded-xl bg-surface-container text-xs font-medium text-on-surface-variant hover:text-on-surface"
-                  >
-                    Use Repaired Road Sample
+                    {afterPreview ? "Change After Photo" : "Upload After Photo"}
                   </button>
                   <input
                     ref={fileRef}
@@ -381,7 +372,7 @@ export const AiVerificationStudioView: React.FC<AiVerificationStudioViewProps> =
 
                 <button
                   type="button"
-                  disabled={busy}
+                  disabled={busy || !afterBase64}
                   onClick={handleSubmitAfterPhoto}
                   className="w-full py-2.5 rounded-xl bg-gradient-to-r from-primary-container to-inverse-primary text-on-primary text-xs font-semibold hover:brightness-110 disabled:opacity-50"
                 >

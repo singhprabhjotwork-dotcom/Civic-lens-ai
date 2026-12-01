@@ -2,23 +2,27 @@ import "dotenv/config";
 import crypto from "crypto";
 import express, { NextFunction, Request, Response } from "express";
 import fs from "fs";
+import http from "http";
 import path from "path";
 import { fileURLToPath } from "url";
 import {
   computePriorityScore,
   CONFIG,
+  derivePriorityLevel,
   haversineDistanceMeters,
   IssueType,
   SLA_ROUTING_TABLE,
   TicketLifecycleStatus,
   UserRole,
   VALID_LIFECYCLE_TRANSITIONS,
+  validateIndianPhone,
 } from "./server/config";
 import { db, initDatabase } from "./server/db";
 import {
   analyzeCivicPhoto,
   compareBeforeAfterPhotos,
   dispatchNotification,
+  OtpDeliveryError,
   otpProvider,
   storageProvider,
 } from "./server/providers";
@@ -122,6 +126,30 @@ interface AuthUser {
   name: string;
   role: UserRole;
   departmentId: string | null;
+  city?: string;
+}
+
+function logAdminAudit(params: {
+  actor: AuthUser;
+  action: string;
+  targetType: string;
+  targetId: string;
+  details: string;
+}): void {
+  db.prepare(
+    `INSERT INTO admin_audit_logs (id, actor_id, actor_phone, actor_name, action, target_type, target_id, details, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).run(
+    `aud-${Date.now()}-${crypto.randomBytes(3).toString("hex")}`,
+    params.actor.id,
+    params.actor.phone,
+    params.actor.name,
+    params.action,
+    params.targetType,
+    params.targetId,
+    params.details,
+    new Date().toISOString()
+  );
 }
 
 function signJwt(payload: Record<string, unknown>, ttlSeconds = 86400 * 7): string {
@@ -139,17 +167,22 @@ function signJwt(payload: Record<string, unknown>, ttlSeconds = 86400 * 7): stri
 }
 
 function verifyJwt(token: string): Record<string, unknown> | null {
-  const parts = token.split(".");
-  if (parts.length !== 3) return null;
-  const [header, body, sig] = parts;
-  const expected = crypto
-    .createHmac("sha256", CONFIG.jwtSecret)
-    .update(`${header}.${body}`)
-    .digest("base64url");
-  if (!crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expected))) {
-    return null;
-  }
   try {
+    const parts = token.split(".");
+    if (parts.length !== 3) return null;
+    const [header, body, sig] = parts;
+    const expected = crypto
+      .createHmac("sha256", CONFIG.jwtSecret)
+      .update(`${header}.${body}`)
+      .digest("base64url");
+    const sigBuf = Buffer.from(sig);
+    const expectedBuf = Buffer.from(expected);
+    if (
+      sigBuf.length !== expectedBuf.length ||
+      !crypto.timingSafeEqual(sigBuf, expectedBuf)
+    ) {
+      return null;
+    }
     const parsed = JSON.parse(Buffer.from(body, "base64url").toString("utf8")) as Record<
       string,
       unknown
@@ -171,7 +204,11 @@ function parseCookies(cookieHeader: string | undefined): Record<string, string> 
     if (idx > -1) {
       const k = pair.slice(0, idx).trim();
       const v = pair.slice(idx + 1).trim();
-      out[k] = decodeURIComponent(v);
+      try {
+        out[k] = decodeURIComponent(v);
+      } catch {
+        out[k] = v;
+      }
     }
   }
   return out;
@@ -187,7 +224,9 @@ function getAuthenticatedUser(req: Request): AuthUser | null {
   const claims = verifyJwt(token);
   if (!claims || typeof claims.sub !== "string") return null;
   const row = db
-    .prepare("SELECT id, phone, name, role, department_id FROM users WHERE id = ?")
+    .prepare(
+      "SELECT id, phone, name, role, department_id, is_suspended, city FROM users WHERE id = ?"
+    )
     .get(claims.sub) as
     | {
         id: string;
@@ -195,15 +234,18 @@ function getAuthenticatedUser(req: Request): AuthUser | null {
         name: string;
         role: UserRole;
         department_id: string | null;
+        is_suspended?: number;
+        city?: string;
       }
     | undefined;
-  if (!row) return null;
+  if (!row || row.is_suspended === 1) return null;
   return {
     id: row.id,
     phone: row.phone,
     name: row.name,
     role: row.role,
     departmentId: row.department_id,
+    city: row.city || "New Delhi",
   };
 }
 
@@ -339,6 +381,8 @@ function formatTicketRow(row: Record<string, unknown>) {
     id: String(row.id),
     code: String(row.code),
     ward: String(row.ward),
+    city: String(row.city || "New Delhi"),
+    remarks: String(row.remarks || ""),
     issueType: String(row.issue_type) as IssueType,
     title: String(row.title),
     shortDescription: String(row.short_description),
@@ -502,56 +546,187 @@ app.get("/api/docs", (_req: Request, res: Response) => {
 
 app.post(
   "/api/auth/request-otp",
-  rateLimit("otp-req", 8, 10 * 60_000),
+  rateLimit("otp-req", 6, 15 * 60_000),
   async (req: Request, res: Response) => {
     const rawPhone = String(req.body?.phone || "").trim();
-    const phone = rawPhone.replace(/[^\d+]/g, "");
-    if (phone.length < 7 || phone.length > 20) {
+    const phone = validateIndianPhone(rawPhone);
+    if (!phone) {
       res.status(400).json({
-        error: { code: "INVALID_PHONE", message: "Please provide a valid phone number." },
+        error: {
+          code: "INVALID_PHONE",
+          message: "Enter a valid 10-digit Indian mobile number with +91 country code.",
+        },
       });
       return;
     }
 
-    const code = String(Math.floor(100000 + Math.random() * 900000));
+    const rawPortal = String(req.body?.loginPortal || "")
+      .trim()
+      .toLowerCase();
+    const loginPortal: UserRole | null =
+      rawPortal === "citizen" ||
+      rawPortal === "officer" ||
+      rawPortal === "senior_officer" ||
+      rawPortal === "admin"
+        ? (rawPortal as UserRole)
+        : null;
+
+    const existingUser = db
+      .prepare("SELECT id, role, is_suspended FROM users WHERE phone = ?")
+      .get(phone) as
+      | { id: string; role: UserRole; is_suspended?: number }
+      | undefined;
+    if (existingUser?.is_suspended === 1) {
+      res.status(403).json({
+        error: {
+          code: "ACCOUNT_SUSPENDED",
+          message: "This account has been suspended by the administrator.",
+        },
+      });
+      return;
+    }
+
+    const isSuperAdminPhone = phone === CONFIG.adminPhone;
+    const effectiveRole: UserRole = isSuperAdminPhone
+      ? "admin"
+      : existingUser?.role || "citizen";
+
+    if (loginPortal === "admin") {
+      if (!isSuperAdminPhone && existingUser?.role !== "admin") {
+        res.status(403).json({
+          error: {
+            code: "UNAUTHORIZED_ADMIN_LOGIN",
+            message:
+              "This mobile number is not registered for Super Administrator access.",
+          },
+        });
+        return;
+      }
+    } else if (loginPortal === "officer") {
+      if (!existingUser || existingUser.role !== "officer") {
+        res.status(403).json({
+          error: {
+            code: "UNAUTHORIZED_OFFICER_LOGIN",
+            message:
+              "This mobile number is not authorized as a Municipal Officer. Ask the Super Admin to authorize your number.",
+          },
+        });
+        return;
+      }
+    } else if (loginPortal === "senior_officer") {
+      if (!existingUser || existingUser.role !== "senior_officer") {
+        res.status(403).json({
+          error: {
+            code: "UNAUTHORIZED_SENIOR_OFFICER_LOGIN",
+            message:
+              "This mobile number is not authorized as a Senior Officer. Ask the Super Admin to authorize your number.",
+          },
+        });
+        return;
+      }
+    } else if (loginPortal === "citizen") {
+      if (isSuperAdminPhone || (existingUser && effectiveRole !== "citizen")) {
+        res.status(403).json({
+          error: {
+            code: "USE_DESIGNATED_PORTAL",
+            message:
+              "This mobile number belongs to an Officer or Administrator account. Switch to your designated login tab.",
+          },
+        });
+        return;
+      }
+    }
+
+    // Enforce 30-second resend cooldown per phone number
+    const latestOtp = db
+      .prepare(
+        "SELECT id, created_at FROM otp_codes WHERE phone = ? AND consumed = 0 ORDER BY created_at DESC LIMIT 1"
+      )
+      .get(phone) as { id: string; created_at: string } | undefined;
+
+    if (latestOtp) {
+      const elapsedMs = Date.now() - Date.parse(latestOtp.created_at);
+      const cooldownMs = CONFIG.otpResendCooldownSeconds * 1000;
+      if (Number.isFinite(elapsedMs) && elapsedMs < cooldownMs) {
+        const retryAfterSeconds = Math.max(
+          1,
+          Math.ceil((cooldownMs - elapsedMs) / 1000)
+        );
+        res.status(429).json({
+          error: {
+            code: "OTP_COOLDOWN",
+            message: `Please wait ${retryAfterSeconds}s before requesting a new OTP.`,
+            retryAfterSeconds,
+          },
+        });
+        return;
+      }
+    }
+
+    // Invalidate prior unconsumed OTPs so only the newest code is valid
+    db.prepare(
+      "UPDATE otp_codes SET consumed = 1 WHERE phone = ? AND consumed = 0"
+    ).run(phone);
+
+    const otpId = `otp-${Date.now()}-${crypto.randomBytes(4).toString("hex")}`;
+    const code = String(crypto.randomInt(100000, 1000000));
     const codeHash = crypto
       .createHash("sha256")
       .update(`${phone}:${code}:${CONFIG.jwtSecret}`)
       .digest("hex");
-    const expiresAt = new Date(Date.now() + 5 * 60_000).toISOString();
+    const nowIso = new Date().toISOString();
+    const expiresAt = new Date(
+      Date.now() + CONFIG.otpExpirySeconds * 1000
+    ).toISOString();
 
     db.prepare(
       `INSERT INTO otp_codes (id, phone, code_hash, expires_at, attempts, consumed, created_at)
        VALUES (?, ?, ?, ?, 0, 0, ?)`
-    ).run(
-      `otp-${Date.now()}-${crypto.randomBytes(3).toString("hex")}`,
-      phone,
-      codeHash,
-      expiresAt,
-      new Date().toISOString()
-    );
+    ).run(otpId, phone, codeHash, expiresAt, nowIso);
 
-    const delivery = await otpProvider.sendOtp(phone, code);
-    res.json({
-      delivered: delivery.delivered,
-      expiresInSeconds: 300,
-      devCode: delivery.devCode,
-    });
+    try {
+      const delivery = await otpProvider.sendOtp(phone, code);
+      res.json({
+        delivered: delivery.delivered,
+        phoneMasked: phone.replace(/(\+91)(\d{2})\d{5}(\d{3})/, "$1 $2*****$3"),
+        expiresInSeconds: CONFIG.otpExpirySeconds,
+        cooldownSeconds: CONFIG.otpResendCooldownSeconds,
+      });
+    } catch (err) {
+      // Mark undelivered OTP consumed so cooldown doesn't trap a failed send
+      db.prepare("UPDATE otp_codes SET consumed = 1 WHERE id = ?").run(otpId);
+      if (err instanceof OtpDeliveryError) {
+        res.status(err.statusCode).json({
+          error: { code: err.code, message: err.message },
+        });
+        return;
+      }
+      res.status(502).json({
+        error: {
+          code: "SMS_DELIVERY_FAILED",
+          message:
+            err instanceof Error
+              ? err.message
+              : "Could not send SMS verification code. Please try again.",
+        },
+      });
+    }
   }
 );
 
 app.post(
   "/api/auth/verify-otp",
-  rateLimit("otp-verify", 12, 10 * 60_000),
+  rateLimit("otp-verify", 12, 15 * 60_000),
   (req: Request, res: Response) => {
-    const phone = String(req.body?.phone || "")
-      .trim()
-      .replace(/[^\d+]/g, "");
+    const phone = validateIndianPhone(String(req.body?.phone || "").trim());
     const code = String(req.body?.code || "").trim();
 
     if (!phone || !/^\d{6}$/.test(code)) {
       res.status(400).json({
-        error: { code: "INVALID_INPUT", message: "Phone and 6-digit OTP code are required." },
+        error: {
+          code: "INVALID_INPUT",
+          message: "Valid Indian mobile number (+91) and 6-digit OTP are required.",
+        },
       });
       return;
     }
@@ -568,21 +743,36 @@ app.post(
 
     if (!otpRow) {
       res.status(400).json({
-        error: { code: "OTP_NOT_FOUND", message: "No active OTP code found. Please request a new code." },
+        error: {
+          code: "OTP_NOT_FOUND",
+          message: "No active OTP code found. Please request a new SMS code.",
+        },
       });
       return;
     }
 
     if (Date.parse(otpRow.expires_at) < Date.now()) {
+      db.prepare("UPDATE otp_codes SET consumed = 1 WHERE id = ?").run(
+        otpRow.id
+      );
       res.status(400).json({
-        error: { code: "OTP_EXPIRED", message: "Verification code expired. Please request a new code." },
+        error: {
+          code: "OTP_EXPIRED",
+          message: "Verification code expired after 5 minutes. Request a new code.",
+        },
       });
       return;
     }
 
-    if (otpRow.attempts >= 5) {
+    if (otpRow.attempts >= CONFIG.otpMaxAttempts) {
+      db.prepare("UPDATE otp_codes SET consumed = 1 WHERE id = ?").run(
+        otpRow.id
+      );
       res.status(429).json({
-        error: { code: "OTP_LOCKED", message: "Too many incorrect attempts. Request a new code." },
+        error: {
+          code: "OTP_LOCKED",
+          message: "Too many incorrect attempts. Please request a new OTP code.",
+        },
       });
       return;
     }
@@ -592,25 +782,41 @@ app.post(
       .update(`${phone}:${code}:${CONFIG.jwtSecret}`)
       .digest("hex");
 
+    const hashBuf = Buffer.from(otpRow.code_hash);
+    const expectedBuf = Buffer.from(expectedHash);
     if (
-      !crypto.timingSafeEqual(
-        Buffer.from(otpRow.code_hash),
-        Buffer.from(expectedHash)
-      )
+      hashBuf.length !== expectedBuf.length ||
+      !crypto.timingSafeEqual(hashBuf, expectedBuf)
     ) {
-      db.prepare("UPDATE otp_codes SET attempts = attempts + 1 WHERE id = ?").run(
-        otpRow.id
-      );
-      res.status(401).json({
-        error: { code: "OTP_MISMATCH", message: "Incorrect verification code." },
+      const nextAttempts = otpRow.attempts + 1;
+      const shouldLock = nextAttempts >= CONFIG.otpMaxAttempts;
+      db.prepare(
+        "UPDATE otp_codes SET attempts = ?, consumed = ? WHERE id = ?"
+      ).run(nextAttempts, shouldLock ? 1 : 0, otpRow.id);
+      const remaining = Math.max(0, CONFIG.otpMaxAttempts - nextAttempts);
+      res.status(shouldLock ? 429 : 401).json({
+        error: {
+          code: shouldLock ? "OTP_LOCKED" : "OTP_MISMATCH",
+          message: shouldLock
+            ? "Maximum incorrect OTP attempts reached. Request a new code."
+            : `Incorrect verification code. ${remaining} attempt(s) remaining.`,
+        },
       });
       return;
     }
 
+    // Consume OTP immediately so it can never be reused
     db.prepare("UPDATE otp_codes SET consumed = 1 WHERE id = ?").run(otpRow.id);
 
+    const rawName = String(req.body?.name || "")
+      .replace(/[\r\n\t]+/g, " ")
+      .trim()
+      .slice(0, 80);
+
     let user = db
-      .prepare("SELECT id, phone, name, role, department_id FROM users WHERE phone = ?")
+      .prepare(
+        "SELECT id, phone, name, role, department_id, is_suspended, city FROM users WHERE phone = ?"
+      )
       .get(phone) as
       | {
           id: string;
@@ -618,22 +824,113 @@ app.post(
           name: string;
           role: UserRole;
           department_id: string | null;
+          is_suspended?: number;
+          city?: string;
         }
       | undefined;
 
+    if (user?.is_suspended === 1) {
+      res.status(403).json({
+        error: {
+          code: "ACCOUNT_SUSPENDED",
+          message: "This account has been suspended by the administrator.",
+        },
+      });
+      return;
+    }
+
+    const rawPortal = String(req.body?.loginPortal || "")
+      .trim()
+      .toLowerCase();
+    const loginPortal: UserRole | null =
+      rawPortal === "citizen" ||
+      rawPortal === "officer" ||
+      rawPortal === "senior_officer" ||
+      rawPortal === "admin"
+        ? (rawPortal as UserRole)
+        : null;
+
+    const isSuperAdminPhone = phone === CONFIG.adminPhone;
+
+    if (loginPortal === "admin" && !isSuperAdminPhone && user?.role !== "admin") {
+      res.status(403).json({
+        error: {
+          code: "UNAUTHORIZED_ADMIN_LOGIN",
+          message: "This mobile number is not authorized for Administrator access.",
+        },
+      });
+      return;
+    }
+    if (loginPortal === "officer" && user?.role !== "officer") {
+      res.status(403).json({
+        error: {
+          code: "UNAUTHORIZED_OFFICER_LOGIN",
+          message: "This mobile number is not authorized as a Municipal Officer.",
+        },
+      });
+      return;
+    }
+    if (loginPortal === "senior_officer" && user?.role !== "senior_officer") {
+      res.status(403).json({
+        error: {
+          code: "UNAUTHORIZED_SENIOR_OFFICER_LOGIN",
+          message: "This mobile number is not authorized as a Senior Officer.",
+        },
+      });
+      return;
+    }
+    if (
+      loginPortal === "citizen" &&
+      (isSuperAdminPhone || (user && user.role !== "citizen"))
+    ) {
+      res.status(403).json({
+        error: {
+          code: "USE_DESIGNATED_PORTAL",
+          message: "Staff and Administrator accounts must sign in on their designated tab.",
+        },
+      });
+      return;
+    }
+
     if (!user) {
       const newId = `usr-${Date.now()}-${crypto.randomBytes(2).toString("hex")}`;
-      const newName = `Citizen (${phone.slice(-4)})`;
+      // Citizens can never self-register as officers or admins
+      const assignedRole: UserRole = isSuperAdminPhone ? "admin" : "citizen";
+      const newName =
+        rawName.length >= 2
+          ? rawName
+          : isSuperAdminPhone
+          ? "Super Administrator"
+          : `Citizen (${phone.slice(-4)})`;
       db.prepare(
-        "INSERT INTO users (id, phone, name, role, department_id, created_at) VALUES (?, ?, ?, 'citizen', NULL, ?)"
-      ).run(newId, phone, newName, new Date().toISOString());
+        "INSERT INTO users (id, phone, name, role, department_id, is_suspended, city, created_at) VALUES (?, ?, ?, ?, NULL, 0, 'New Delhi', ?)"
+      ).run(newId, phone, newName, assignedRole, new Date().toISOString());
       user = {
         id: newId,
         phone,
         name: newName,
-        role: "citizen",
+        role: assignedRole,
         department_id: null,
+        is_suspended: 0,
+        city: "New Delhi",
       };
+    } else {
+      if (isSuperAdminPhone && user.role !== "admin") {
+        db.prepare("UPDATE users SET role = 'admin' WHERE id = ?").run(user.id);
+        user = { ...user, role: "admin" };
+      }
+      const isGenericName =
+        user.name === "Super Administrator" ||
+        user.name === "Authorized Officer" ||
+        user.name.startsWith("Citizen (");
+      if (
+        rawName.length >= 2 &&
+        user.name !== rawName &&
+        (user.role === "citizen" || isGenericName)
+      ) {
+        db.prepare("UPDATE users SET name = ? WHERE id = ?").run(rawName, user.id);
+        user = { ...user, name: rawName };
+      }
     }
 
     setSessionCookie(req, res, user.id);
@@ -644,6 +941,7 @@ app.post(
         name: user.name,
         role: user.role,
         departmentId: user.department_id,
+        city: user.city || "New Delhi",
       },
     });
   }
@@ -804,6 +1102,7 @@ app.get("/api/tickets", (req: Request, res: Response) => {
   const type = String(req.query.type || "").trim();
   const status = String(req.query.status || "").trim();
   const departmentId = String(req.query.departmentId || "").trim();
+  const city = String(req.query.city || "").trim().toLowerCase();
   const severityMin = Number(req.query.severityMin || 0);
   const search = String(req.query.search || "").trim().toLowerCase();
   const mine = req.query.mine === "true";
@@ -826,6 +1125,11 @@ app.get("/api/tickets", (req: Request, res: Response) => {
     clauses.push("department_id = ?");
     params.push(departmentId);
   }
+  if (city && city !== "all") {
+    clauses.push("(LOWER(city) LIKE ? OR LOWER(ward) LIKE ? OR LOWER(address) LIKE ?)");
+    const cityPat = `%${city}%`;
+    params.push(cityPat, cityPat, cityPat);
+  }
   if (severityMin > 0) {
     clauses.push("severity >= ?");
     params.push(severityMin);
@@ -836,10 +1140,10 @@ app.get("/api/tickets", (req: Request, res: Response) => {
   }
   if (search) {
     clauses.push(
-      "(LOWER(code) LIKE ? OR LOWER(title) LIKE ? OR LOWER(address) LIKE ? OR LOWER(short_description) LIKE ?)"
+      "(LOWER(code) LIKE ? OR LOWER(title) LIKE ? OR LOWER(address) LIKE ? OR LOWER(short_description) LIKE ? OR LOWER(city) LIKE ?)"
     );
     const pat = `%${search}%`;
-    params.push(pat, pat, pat, pat);
+    params.push(pat, pat, pat, pat, pat);
   }
 
   const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
@@ -944,6 +1248,8 @@ async function createOrMergeTicketCore(params: {
   lat: number;
   lng: number;
   address: string;
+  ward?: string;
+  city?: string;
   photoUrl: string;
 }) {
   const nowIso = new Date().toISOString();
@@ -1054,8 +1360,8 @@ async function createOrMergeTicketCore(params: {
 
   // Create new master ticket
   const sla = SLA_ROUTING_TABLE[params.issueType];
-  const code = `CL-${Math.floor(8100 + Math.random() * 1899)}`;
-  const id = `tkt-${code.toLowerCase()}-${crypto.randomBytes(2).toString("hex")}`;
+  const code = `CL-${crypto.randomInt(8100, 9999)}`;
+  const id = `tkt-${code.toLowerCase()}-${crypto.randomBytes(3).toString("hex")}`;
   const deadlineAt = new Date(Date.now() + sla.slaHours * 3600_000).toISOString();
   const priority = computePriorityScore({
     severity: params.severity,
@@ -1063,18 +1369,22 @@ async function createOrMergeTicketCore(params: {
     sensitiveSiteVisible: params.sensitiveSiteVisible,
     isOverdue: false,
   });
+  const wardVal = (params.ward || "Ward 7 - Central Delhi").slice(0, 100);
+  const cityVal = (params.city || "New Delhi").slice(0, 80);
 
   db.prepare(
     `INSERT INTO tickets (
-      id, code, ward, issue_type, title, short_description, complaint_draft, ai_reason,
+      id, code, ward, city, issue_type, title, short_description, complaint_draft, ai_reason,
       severity, confidence, sensitive_site_visible, status, department_id,
       assigned_officer_id, reporter_id, lat, lng, address, reports_count,
       priority_score, escalation_level, reopen_count, before_photo_url, after_photo_url,
       deadline_at, created_at, updated_at
-    ) VALUES (?, ?, 'Ward 7 - Central Delhi', ?, ?, ?, ?, ?, ?, ?, ?, 'submitted', ?, NULL, ?, ?, ?, ?, 1, ?, 0, 0, ?, NULL, ?, ?, ?)`
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'submitted', ?, NULL, ?, ?, ?, ?, 1, ?, 0, 0, ?, NULL, ?, ?, ?)`
   ).run(
     id,
     code,
+    wardVal,
+    cityVal,
     params.issueType,
     params.title,
     params.shortDescription,
@@ -1168,17 +1478,31 @@ app.post("/api/tickets", requireAuth, async (req: Request, res: Response) => {
 
     const lat = Number(body.lat);
     const lng = Number(body.lng);
-    if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
+    if (!Number.isFinite(lat) || !Number.isFinite(lng) || lat < -90 || lat > 90 || lng < -180 || lng > 180) {
       res.status(400).json({
         error: { code: "INVALID_COORDS", message: "Valid GPS latitude and longitude are required." },
       });
       return;
     }
 
-    let photoUrl = String(body.existingPhotoUrl || "");
-    if (body.photoBase64) {
+    const title = String(body.title || "Civic Hazard Report").trim().slice(0, 120);
+    const shortDescription = String(
+      body.shortDescription || "Field reported civic issue."
+    )
+      .trim()
+      .slice(0, 500);
+    const address = String(body.address || "Ward 7 - Central Delhi").trim().slice(0, 180);
+    if (title.length < 2 || address.length < 2) {
+      res.status(400).json({
+        error: { code: "INVALID_DETAILS", message: "Title and street location are required." },
+      });
+      return;
+    }
+
+    let photoUrl = String(body.existingPhotoUrl || "").trim();
+    if (typeof body.photoBase64 === "string" && body.photoBase64.trim().length > 20) {
       const saved = await storageProvider.savePhoto({
-        base64Data: String(body.photoBase64),
+        base64Data: body.photoBase64,
         mimeType: String(body.mimeType || "image/jpeg"),
         prefix: "before",
       });
@@ -1187,19 +1511,28 @@ app.post("/api/tickets", requireAuth, async (req: Request, res: Response) => {
       photoUrl = "/src/assets/images/pothole_ar_scan_1796059174388.jpg";
     }
 
+    const safeSeverity = Number.isFinite(Number(body.severity))
+      ? Math.max(1, Math.min(5, Math.round(Number(body.severity))))
+      : 3;
+    const safeConfidence = Number.isFinite(Number(body.confidence))
+      ? Math.max(0, Math.min(100, Math.round(Number(body.confidence))))
+      : 85;
+
     const result = await createOrMergeTicketCore({
       user,
       issueType,
-      title: String(body.title || "Civic Hazard Report").slice(0, 120),
-      shortDescription: String(body.shortDescription || "Field reported civic issue.").slice(0, 500),
-      complaintDraft: String(body.complaintDraft || "").slice(0, 1200),
-      aiReason: String(body.aiReason || "Citizen submission verified.").slice(0, 300),
-      severity: Math.max(1, Math.min(5, Math.round(Number(body.severity || 3)))),
-      confidence: Math.max(0, Math.min(100, Math.round(Number(body.confidence || 85)))),
+      title,
+      shortDescription,
+      complaintDraft: String(body.complaintDraft || shortDescription).slice(0, 1200),
+      aiReason: String(body.aiReason || "Citizen submission recorded.").slice(0, 300),
+      severity: safeSeverity,
+      confidence: safeConfidence,
       sensitiveSiteVisible: Boolean(body.sensitiveSiteVisible),
       lat,
       lng,
-      address: String(body.address || "Ward 7 - Central Delhi").slice(0, 160),
+      address,
+      ward: String(body.ward || "").trim() || undefined,
+      city: String(body.city || "").trim() || undefined,
       photoUrl,
     });
 
@@ -1904,6 +2237,395 @@ app.get("/api/analytics", (_req: Request, res: Response) => {
 });
 
 // ============================================================================
+// Super Admin Management API (Strictly protected by requireRoles('admin'))
+// ============================================================================
+
+app.get(
+  "/api/admin/overview",
+  requireRoles("admin"),
+  (_req: Request, res: Response) => {
+    const users = db
+      .prepare("SELECT id, role, is_suspended FROM users")
+      .all() as Array<{ id: string; role: string; is_suspended?: number }>;
+    const departments = db
+      .prepare("SELECT * FROM departments")
+      .all() as Array<Record<string, unknown>>;
+    const allTickets = db
+      .prepare("SELECT * FROM tickets")
+      .all() as Array<Record<string, unknown>>;
+    const formatted = allTickets.map(formatTicketRow);
+
+    const byPriority = (["critical", "high", "medium", "low"] as const).map(
+      (level) => ({
+        level,
+        count: formatted.filter(
+          (t) => derivePriorityLevel(t.priorityScore) === level
+        ).length,
+      })
+    );
+
+    const cityMap = new Map<string, number>();
+    for (const t of formatted) {
+      const cityName = t.city || "New Delhi";
+      cityMap.set(cityName, (cityMap.get(cityName) || 0) + 1);
+    }
+    const byCity = Array.from(cityMap.entries()).map(([city, count]) => ({
+      city,
+      count,
+    }));
+
+    const auditLogs = db
+      .prepare(
+        "SELECT * FROM admin_audit_logs ORDER BY created_at DESC LIMIT 30"
+      )
+      .all() as Array<Record<string, unknown>>;
+
+    const recentEvents = db
+      .prepare(
+        "SELECT * FROM status_events ORDER BY created_at DESC LIMIT 20"
+      )
+      .all() as Array<Record<string, unknown>>;
+
+    res.json({
+      stats: {
+        totalCitizens: users.filter((u) => u.role === "citizen").length,
+        totalOfficers: users.filter(
+          (u) => u.role === "officer" || u.role === "senior_officer"
+        ).length,
+        totalAdmins: users.filter((u) => u.role === "admin").length,
+        suspendedUsers: users.filter((u) => u.is_suspended === 1).length,
+        totalDepartments: departments.length,
+        totalComplaints: formatted.length,
+        pendingComplaints: formatted.filter(
+          (t) => t.status !== "citizen_verified"
+        ).length,
+        resolvedComplaints: formatted.filter(
+          (t) => t.status === "citizen_verified" || t.status === "fixed"
+        ).length,
+        highPriorityComplaints: formatted.filter(
+          (t) => t.priorityScore >= 50 || t.severity >= 4
+        ).length,
+        overdueComplaints: formatted.filter((t) => t.isOverdue).length,
+      },
+      byPriority,
+      byCity,
+      auditLogs: auditLogs.map((l) => ({
+        id: String(l.id),
+        actorName: String(l.actor_name),
+        actorPhoneMasked: String(l.actor_phone).replace(/.(?=.{4})/g, "*"),
+        action: String(l.action),
+        targetType: String(l.target_type),
+        targetId: String(l.target_id),
+        details: String(l.details),
+        createdAt: String(l.created_at),
+      })),
+      recentEvents: recentEvents.map((e) => ({
+        id: String(e.id),
+        ticketId: String(e.ticket_id),
+        toStatus: String(e.to_status),
+        actorLabel: String(e.actor_label),
+        note: String(e.note),
+        createdAt: String(e.created_at),
+      })),
+    });
+  }
+);
+
+app.get(
+  "/api/admin/users",
+  requireRoles("admin"),
+  (_req: Request, res: Response) => {
+    const rows = db
+      .prepare(
+        "SELECT id, phone, name, role, department_id, is_suspended, city, created_at FROM users ORDER BY created_at DESC"
+      )
+      .all() as Array<Record<string, unknown>>;
+
+    const depts = db
+      .prepare("SELECT id, name FROM departments")
+      .all() as Array<{ id: string; name: string }>;
+    const deptNames = new Map(depts.map((d) => [d.id, d.name]));
+
+    const ticketRows = db
+      .prepare("SELECT reporter_id, assigned_officer_id FROM tickets")
+      .all() as Array<{ reporter_id: string; assigned_officer_id: string | null }>;
+
+    res.json({
+      users: rows.map((u) => ({
+        id: String(u.id),
+        phone: String(u.phone),
+        name: String(u.name),
+        role: String(u.role) as UserRole,
+        departmentId: u.department_id ? String(u.department_id) : null,
+        departmentName: u.department_id
+          ? deptNames.get(String(u.department_id)) || null
+          : null,
+        isSuspended: Boolean(u.is_suspended),
+        city: String(u.city || "New Delhi"),
+        createdAt: String(u.created_at),
+        ticketsReported: ticketRows.filter((t) => t.reporter_id === u.id).length,
+        ticketsAssigned: ticketRows.filter((t) => t.assigned_officer_id === u.id)
+          .length,
+        isPrimarySuperAdmin: String(u.phone) === CONFIG.adminPhone,
+      })),
+    });
+  }
+);
+
+app.post(
+  "/api/admin/users/officer",
+  requireRoles("admin"),
+  (req: Request, res: Response) => {
+    const actor = (req as Request & { user: AuthUser }).user;
+    const phone = validateIndianPhone(String(req.body?.phone || "").trim());
+    const name = String(req.body?.name || "")
+      .replace(/[\r\n\t]+/g, " ")
+      .trim()
+      .slice(0, 80);
+    const role = String(req.body?.role || "officer") as UserRole;
+    const departmentId = req.body?.departmentId
+      ? String(req.body.departmentId).trim()
+      : null;
+    const city = String(req.body?.city || "New Delhi").trim().slice(0, 80);
+
+    if (!phone) {
+      res.status(400).json({
+        error: {
+          code: "INVALID_PHONE",
+          message: "Provide a valid 10-digit Indian mobile number (+91).",
+        },
+      });
+      return;
+    }
+    if (name.length < 2) {
+      res.status(400).json({
+        error: { code: "INVALID_NAME", message: "Officer full name is required." },
+      });
+      return;
+    }
+    if (!["officer", "senior_officer", "admin"].includes(role)) {
+      res.status(400).json({
+        error: {
+          code: "INVALID_ROLE",
+          message: "Role must be officer, senior_officer, or admin.",
+        },
+      });
+      return;
+    }
+
+    const existing = db
+      .prepare("SELECT id FROM users WHERE phone = ?")
+      .get(phone) as { id: string } | undefined;
+
+    let userId: string;
+    if (existing) {
+      userId = existing.id;
+      db.prepare(
+        "UPDATE users SET name = ?, role = ?, department_id = ?, city = ?, is_suspended = 0 WHERE id = ?"
+      ).run(name, role, departmentId, city, userId);
+    } else {
+      userId = `usr-off-${Date.now()}-${crypto.randomBytes(2).toString("hex")}`;
+      db.prepare(
+        "INSERT INTO users (id, phone, name, role, department_id, is_suspended, city, created_at) VALUES (?, ?, ?, ?, ?, 0, ?, ?)"
+      ).run(userId, phone, name, role, departmentId, city, new Date().toISOString());
+    }
+
+    logAdminAudit({
+      actor,
+      action: existing ? "PROMOTE_AUTHORIZE_USER" : "CREATE_AUTHORIZED_OFFICER",
+      targetType: "user",
+      targetId: userId,
+      details: `Authorized ${name} (${phone}) as ${role}${departmentId ? ` in ${departmentId}` : ""}.`,
+    });
+
+    res.status(existing ? 200 : 201).json({
+      user: {
+        id: userId,
+        phone,
+        name,
+        role,
+        departmentId,
+        city,
+        isSuspended: false,
+      },
+    });
+  }
+);
+
+app.patch(
+  "/api/admin/users/:id",
+  requireRoles("admin"),
+  (req: Request, res: Response) => {
+    const actor = (req as Request & { user: AuthUser }).user;
+    const targetId = String(req.params.id);
+    const row = db
+      .prepare("SELECT * FROM users WHERE id = ?")
+      .get(targetId) as Record<string, unknown> | undefined;
+
+    if (!row) {
+      res.status(404).json({ error: { code: "NOT_FOUND", message: "User not found." } });
+      return;
+    }
+
+    const targetPhone = String(row.phone);
+    const nextRole = req.body?.role
+      ? (String(req.body.role) as UserRole)
+      : (String(row.role) as UserRole);
+    if (!["citizen", "officer", "senior_officer", "admin"].includes(nextRole)) {
+      res.status(400).json({ error: { code: "INVALID_ROLE", message: "Invalid role specified." } });
+      return;
+    }
+
+    const nextSuspended =
+      typeof req.body?.isSuspended === "boolean"
+        ? req.body.isSuspended
+        : Boolean(row.is_suspended);
+
+    if (targetPhone === CONFIG.adminPhone && (nextRole !== "admin" || nextSuspended)) {
+      res.status(400).json({
+        error: {
+          code: "PRIMARY_ADMIN_PROTECTED",
+          message: "Primary Super Administrator cannot be suspended or demoted.",
+        },
+      });
+      return;
+    }
+
+    if (targetId === actor.id && nextSuspended) {
+      res.status(400).json({
+        error: {
+          code: "SELF_SUSPEND_FORBIDDEN",
+          message: "You cannot suspend your own active session.",
+        },
+      });
+      return;
+    }
+
+    const nextDept =
+      req.body?.departmentId !== undefined
+        ? req.body.departmentId
+          ? String(req.body.departmentId)
+          : null
+        : row.department_id
+        ? String(row.department_id)
+        : null;
+
+    db.prepare(
+      "UPDATE users SET role = ?, department_id = ?, is_suspended = ? WHERE id = ?"
+    ).run(nextRole, nextDept, nextSuspended ? 1 : 0, targetId);
+
+    logAdminAudit({
+      actor,
+      action: "UPDATE_USER_ACCESS",
+      targetType: "user",
+      targetId,
+      details: `Updated ${String(row.name)}: role=${nextRole}, suspended=${nextSuspended}, dept=${nextDept || "none"}.`,
+    });
+
+    res.json({
+      user: {
+        id: targetId,
+        phone: targetPhone,
+        name: String(row.name),
+        role: nextRole,
+        departmentId: nextDept,
+        isSuspended: nextSuspended,
+      },
+    });
+  }
+);
+
+app.get(
+  "/api/admin/departments",
+  requireRoles("admin"),
+  (_req: Request, res: Response) => {
+    const rows = db
+      .prepare("SELECT * FROM departments ORDER BY name ASC")
+      .all() as Array<Record<string, unknown>>;
+    const tickets = db
+      .prepare("SELECT department_id, status FROM tickets")
+      .all() as Array<{ department_id: string; status: string }>;
+    const officers = db
+      .prepare(
+        "SELECT id, name, department_id FROM users WHERE role IN ('officer','senior_officer','admin')"
+      )
+      .all() as Array<{ id: string; name: string; department_id: string | null }>;
+
+    res.json({
+      departments: rows.map((d) => {
+        const dt = tickets.filter((t) => t.department_id === d.id);
+        return {
+          id: String(d.id),
+          name: String(d.name),
+          ward: String(d.ward),
+          headOfficerId: d.head_officer_id ? String(d.head_officer_id) : null,
+          slaTargetHours: Number(d.sla_target_hours),
+          totalTickets: dt.length,
+          openTickets: dt.filter((t) => t.status !== "citizen_verified").length,
+          officersCount: officers.filter((o) => o.department_id === d.id).length,
+        };
+      }),
+    });
+  }
+);
+
+app.post(
+  "/api/admin/departments",
+  requireRoles("admin"),
+  (req: Request, res: Response) => {
+    const actor = (req as Request & { user: AuthUser }).user;
+    const name = String(req.body?.name || "").trim().slice(0, 100);
+    const ward = String(req.body?.ward || "Ward 7 - Central Delhi").trim().slice(0, 100);
+    const slaTargetHours = Math.max(
+      1,
+      Math.min(168, Math.round(Number(req.body?.slaTargetHours || 12)))
+    );
+    const headOfficerId = req.body?.headOfficerId
+      ? String(req.body.headOfficerId).trim()
+      : null;
+
+    if (name.length < 3) {
+      res.status(400).json({
+        error: { code: "INVALID_NAME", message: "Department name must be at least 3 characters." },
+      });
+      return;
+    }
+
+    const slug = name
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-|-$/g, "")
+      .slice(0, 24);
+    const id = `dept-${slug || "civic"}-${crypto.randomBytes(2).toString("hex")}`;
+
+    db.prepare(
+      "INSERT INTO departments (id, name, ward, head_officer_id, sla_target_hours) VALUES (?, ?, ?, ?, ?)"
+    ).run(id, name, ward, headOfficerId, slaTargetHours);
+
+    logAdminAudit({
+      actor,
+      action: "CREATE_DEPARTMENT",
+      targetType: "department",
+      targetId: id,
+      details: `Created department '${name}' for ${ward} (${slaTargetHours}h SLA).`,
+    });
+
+    res.status(201).json({
+      department: {
+        id,
+        name,
+        ward,
+        headOfficerId,
+        slaTargetHours,
+        totalTickets: 0,
+        openTickets: 0,
+        officersCount: 0,
+      },
+    });
+  }
+);
+
+// ============================================================================
 // Notifications
 // ============================================================================
 
@@ -1986,51 +2708,82 @@ function formatIndianAddress(addr: Record<string, string> | undefined, fallback:
 }
 
 app.get("/api/geo/detect", async (req: Request, res: Response) => {
-  try {
-    const forwarded = String(req.headers["x-forwarded-for"] || "")
-      .split(",")[0]
-      .trim();
-    const rawIp = forwarded || req.ip || "";
-    const isPrivate =
-      !rawIp ||
-      rawIp === "::1" ||
-      rawIp.startsWith("127.") ||
-      rawIp.startsWith("10.") ||
-      rawIp.startsWith("192.168.") ||
-      rawIp.startsWith("::ffff:127.");
-    const ipSegment = isPrivate ? "" : encodeURIComponent(rawIp.replace(/^::ffff:/, ""));
+  const forwarded = String(req.headers["x-forwarded-for"] || "")
+    .split(",")[0]
+    .trim();
+  const rawIp = (forwarded || req.ip || "").replace(/^::ffff:/, "");
+  const isPrivate =
+    !rawIp ||
+    rawIp === "::1" ||
+    rawIp.startsWith("127.") ||
+    rawIp.startsWith("10.") ||
+    rawIp.startsWith("192.168.") ||
+    /^172\.(1[6-9]|2\d|3[0-1])\./.test(rawIp);
+  const ipSeg = isPrivate ? "" : encodeURIComponent(rawIp);
 
+  const tryFetchJson = async (url: string) => {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 5000);
+    const timer = setTimeout(() => controller.abort(), 4000);
     try {
-      const url = ipSegment ? `https://ipwho.is/${ipSegment}` : "https://ipwho.is/";
       const resp = await fetch(url, { signal: controller.signal });
-      const data = (await resp.json()) as {
-        success?: boolean;
-        latitude?: number;
-        longitude?: number;
-        city?: string;
-        region?: string;
-        country_code?: string;
-        postal?: string;
-      };
-      if (data.success && typeof data.latitude === "number" && typeof data.longitude === "number") {
-        res.json({
-          lat: Number(data.latitude.toFixed(6)),
-          lng: Number(data.longitude.toFixed(6)),
-          city: data.city || "New Delhi",
-          region: data.region || "Delhi",
-          countryCode: (data.country_code || "IN").toUpperCase(),
-          postcode: data.postal || "",
-          source: "network",
-        });
-        return;
-      }
+      if (!resp.ok) return null;
+      return (await resp.json()) as Record<string, unknown>;
+    } catch {
+      return null;
     } finally {
       clearTimeout(timer);
     }
-  } catch {
-    // fallback below
+  };
+
+  // Provider 1: ip-api.com (high accuracy for Indian cities/ISPs)
+  const d1 = await tryFetchJson(
+    ipSeg ? `http://ip-api.com/json/${ipSeg}` : "http://ip-api.com/json/"
+  );
+  if (d1 && d1.status === "success" && Number.isFinite(Number(d1.lat)) && Number.isFinite(Number(d1.lon))) {
+    res.json({
+      lat: Number(Number(d1.lat).toFixed(6)),
+      lng: Number(Number(d1.lon).toFixed(6)),
+      city: String(d1.city || "New Delhi"),
+      region: String(d1.regionName || "Delhi"),
+      countryCode: String(d1.countryCode || "IN").toUpperCase(),
+      postcode: String(d1.zip || ""),
+      source: "network",
+    });
+    return;
+  }
+
+  // Provider 2: geojs.io
+  const d2 = await tryFetchJson(
+    ipSeg ? `https://get.geojs.io/v1/ip/geo/${ipSeg}.json` : "https://get.geojs.io/v1/ip/geo.json"
+  );
+  if (d2 && Number.isFinite(Number(d2.latitude)) && Number.isFinite(Number(d2.longitude))) {
+    res.json({
+      lat: Number(Number(d2.latitude).toFixed(6)),
+      lng: Number(Number(d2.longitude).toFixed(6)),
+      city: String(d2.city || "New Delhi"),
+      region: String(d2.region || "Delhi"),
+      countryCode: String(d2.country_code || "IN").toUpperCase(),
+      postcode: "",
+      source: "network",
+    });
+    return;
+  }
+
+  // Provider 3: ipwho.is
+  const d3 = await tryFetchJson(
+    ipSeg ? `https://ipwho.is/${ipSeg}` : "https://ipwho.is/"
+  );
+  if (d3 && d3.success === true && Number.isFinite(Number(d3.latitude)) && Number.isFinite(Number(d3.longitude))) {
+    res.json({
+      lat: Number(Number(d3.latitude).toFixed(6)),
+      lng: Number(Number(d3.longitude).toFixed(6)),
+      city: String(d3.city || "New Delhi"),
+      region: String(d3.region || "Delhi"),
+      countryCode: String(d3.country_code || "IN").toUpperCase(),
+      postcode: String(d3.postal || ""),
+      source: "network",
+    });
+    return;
   }
 
   res.json({
@@ -2264,15 +3017,33 @@ app.post("/api/webhook/whatsapp", async (req: Request, res: Response) => {
   }
 });
 
+// Global API error handler
+app.use((err: unknown, req: Request, res: Response, _next: NextFunction) => {
+  console.error("Unhandled server error on", req.method, req.originalUrl, err);
+  if (res.headersSent) return;
+  res.status(500).json({
+    error: {
+      code: "INTERNAL_ERROR",
+      message: err instanceof Error ? err.message : "Unexpected server error.",
+    },
+  });
+});
+
 // ============================================================================
 // Vite Dev Middleware / Static Production Mounting
 // ============================================================================
 
 async function startServer() {
+  const httpServer = http.createServer(app);
+
   if (process.env.NODE_ENV !== "production") {
     const { createServer: createViteServer } = await import("vite");
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        hmr: false,
+        ws: { server: httpServer },
+      },
       appType: "spa",
     });
     app.use(vite.middlewares);
@@ -2284,7 +3055,7 @@ async function startServer() {
     });
   }
 
-  app.listen(CONFIG.port, "0.0.0.0", () => {
+  httpServer.listen(CONFIG.port, "0.0.0.0", () => {
     console.log(`Civic Lens AI running on http://0.0.0.0:${CONFIG.port}`);
   });
 }

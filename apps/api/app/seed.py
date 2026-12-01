@@ -5,7 +5,7 @@ from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import select
 
-from app.config import SLA_ROUTING_TABLE
+from app.config import SLA_ROUTING_TABLE, settings
 from app.database import SessionLocal, init_db
 from app.models import Department, StatusEvent, Ticket, TicketReport, User
 from app.scoring import compute_priority_score
@@ -28,13 +28,13 @@ def seed_database() -> None:
         db.add_all(departments)
 
         users = [
-            User(id="usr-cit-1", phone="+919811010402", name="Aarav Sharma (Citizen #402)", role="citizen"),
-            User(id="usr-cit-2", phone="+919811010814", name="Ananya Verma (Citizen #814)", role="citizen"),
+            User(id="usr-cit-1", phone="+919811010402", name="Aarav Sharma", role="citizen"),
+            User(id="usr-cit-2", phone="+919811010814", name="Ananya Verma", role="citizen"),
             User(id="usr-off-1", phone="+919811020001", name="Officer Rajesh Kumar", role="officer", department_id="dept-roads"),
             User(id="usr-off-2", phone="+919811020002", name="Officer Vikram Patel", role="officer", department_id="dept-electrical"),
             User(id="usr-off-3", phone="+919811020003", name="Officer Priya Nair", role="officer", department_id="dept-water"),
             User(id="usr-sen-1", phone="+919811030001", name="Senior Officer Meera Deshmukh", role="senior_officer"),
-            User(id="usr-adm-1", phone="+919811090001", name="Commissioner Siddharth Rao", role="admin"),
+            User(id="usr-superadmin", phone=settings.admin_phone, name="Super Administrator", role="admin"),
         ]
         db.add_all(users)
         db.flush()

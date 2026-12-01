@@ -135,6 +135,47 @@ export const AuthorityOpsView: React.FC<AuthorityOpsViewProps> = ({
     }
   };
 
+  if (!isStaff) {
+    return (
+      <motion.div
+        initial={{ opacity: 0, y: 8 }}
+        animate={{ opacity: 1, y: 0 }}
+        transition={{ duration: 0.2 }}
+        className="max-w-xl mx-auto my-12 p-8 rounded-2xl bg-surface-container-low border border-outline-variant/25 shadow-xl text-center flex flex-col items-center gap-4"
+      >
+        <div className="w-14 h-14 rounded-2xl bg-error-container/30 text-error flex items-center justify-center">
+          <span className="material-symbols-outlined text-3xl">shield</span>
+        </div>
+        <h1 className="font-display text-2xl font-bold text-on-surface">
+          Authorized Municipal Staff Only
+        </h1>
+        <p className="text-sm text-on-surface-variant leading-relaxed">
+          {currentUser
+            ? `Your account (${currentUser.name}) has Citizen access. Officer Operations requires an authorized Municipal Officer, Senior Officer, or Administrator role.`
+            : "Please sign in with an authorized Officer or Administrator mobile number to manage ward dispatches and SLA escalations."}
+        </p>
+        <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
+          {!currentUser && (
+            <button
+              type="button"
+              onClick={onOpenAuth}
+              className="px-5 py-2.5 rounded-xl bg-primary-container text-on-primary-container text-xs font-semibold"
+            >
+              Verify Mobile Number
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => onNavigate("overview-and-landing")}
+            className="px-5 py-2.5 rounded-xl bg-surface-container-high text-on-surface text-xs font-semibold"
+          >
+            Return to Overview
+          </button>
+        </div>
+      </motion.div>
+    );
+  }
+
   return (
     <motion.div
       initial={{ opacity: 0, y: 8 }}

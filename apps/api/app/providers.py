@@ -81,40 +81,133 @@ def get_storage_provider() -> StorageProvider:
     return LocalDiskStorageProvider(settings.upload_dir)
 
 
+class OtpDeliveryError(RuntimeError):
+    def __init__(self, message: str, status_code: int = 502) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+
+
 class OtpProvider(ABC):
     @abstractmethod
-    def send_otp(self, phone: str, code: str) -> Optional[str]:
-        """Deliver OTP and optionally return dev code when in console mode."""
+    def send_otp(self, phone: str, code: str) -> None:
+        """Deliver OTP via real SMS gateway."""
 
 
-class ConsoleOtpProvider(OtpProvider):
+class UnconfiguredOtpProvider(OtpProvider):
+    def send_otp(self, phone: str, code: str) -> None:
+        raise OtpDeliveryError(
+            "SMS OTP gateway is not configured on the server yet. Set OTP_PROVIDER and SMS credentials (MSG91, 2Factor, or Twilio).",
+            status_code=503,
+        )
+
+
+class Msg91OtpProvider(OtpProvider):
     def send_otp(self, phone: str, code: str) -> Optional[str]:
-        print(f"[OTP-CONSOLE] {phone} -> {code} (expires in 5m)")
-        return code
+        if not (settings.msg91_auth_key and settings.msg91_template_id):
+            raise OtpDeliveryError(
+                "MSG91 selected, but MSG91_AUTH_KEY or MSG91_TEMPLATE_ID is missing.",
+                status_code=503,
+            )
+        import httpx
+
+        mobile = phone.lstrip("+")
+        try:
+            resp = httpx.post(
+                "https://control.msg91.com/api/v5/otp",
+                headers={"authkey": settings.msg91_auth_key, "Content-Type": "application/json"},
+                json={
+                    "template_id": settings.msg91_template_id,
+                    "mobile": mobile,
+                    "otp": code,
+                    "otp_expiry": 5,
+                    **({"sender": settings.msg91_sender_id} if settings.msg91_sender_id else {}),
+                },
+                timeout=10.0,
+            )
+            data = resp.json() if resp.content else {}
+            if resp.status_code >= 400 or data.get("type") == "error":
+                raise OtpDeliveryError(
+                    f"MSG91 SMS dispatch failed: {data.get('message') or f'HTTP {resp.status_code}'}",
+                    status_code=502,
+                )
+        except OtpDeliveryError:
+            raise
+        except Exception as exc:
+            raise OtpDeliveryError(f"MSG91 gateway unreachable: {exc}", status_code=502) from exc
+        return None
+
+
+class TwoFactorOtpProvider(OtpProvider):
+    def send_otp(self, phone: str, code: str) -> Optional[str]:
+        if not settings.twofactor_api_key:
+            raise OtpDeliveryError(
+                "2Factor selected, but TWOFACTOR_API_KEY is missing.",
+                status_code=503,
+            )
+        import httpx
+
+        tpl = f"/{settings.twofactor_template_name}" if settings.twofactor_template_name else ""
+        url = f"https://2factor.in/API/V1/{settings.twofactor_api_key}/SMS/{phone}/{code}{tpl}"
+        try:
+            resp = httpx.get(url, timeout=10.0)
+            try:
+                data = resp.json() if resp.content else {}
+            except Exception:
+                data = {}
+            if resp.status_code >= 400 or data.get("Status") != "Success":
+                raise OtpDeliveryError(
+                    f"2Factor SMS dispatch failed: {data.get('Details') or f'HTTP {resp.status_code}'}",
+                    status_code=502,
+                )
+        except OtpDeliveryError:
+            raise
+        except httpx.TimeoutException as exc:
+            raise OtpDeliveryError("2Factor SMS gateway request timed out.", status_code=502) from exc
+        except Exception as exc:
+            raise OtpDeliveryError(f"2Factor gateway unreachable: {exc}", status_code=502) from exc
+        return None
 
 
 class TwilioOtpProvider(OtpProvider):
     def send_otp(self, phone: str, code: str) -> Optional[str]:
-        sid = os.getenv("TWILIO_ACCOUNT_SID", "")
-        token = os.getenv("TWILIO_AUTH_TOKEN", "")
-        sender = os.getenv("TWILIO_FROM_NUMBER", "")
+        sid = settings.twilio_account_sid
+        token = settings.twilio_auth_token
+        sender = settings.twilio_from_number
         if not (sid and token and sender):
-            return ConsoleOtpProvider().send_otp(phone, code)
+            raise OtpDeliveryError(
+                "Twilio selected, but TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, or TWILIO_FROM_NUMBER is missing.",
+                status_code=503,
+            )
         import httpx
 
-        httpx.post(
-            f"https://api.twilio.com/2010-04-01/Accounts/{sid}/Messages.json",
-            auth=(sid, token),
-            data={"To": phone, "From": sender, "Body": f"Your Civic Lens verification code: {code}"},
-            timeout=10.0,
-        )
+        try:
+            resp = httpx.post(
+                f"https://api.twilio.com/2010-04-01/Accounts/{sid}/Messages.json",
+                auth=(sid, token),
+                data={
+                    "To": phone,
+                    "From": sender,
+                    "Body": f"Your Civic Lens AI verification code is {code}. Valid for 5 minutes.",
+                },
+                timeout=10.0,
+            )
+            if resp.status_code >= 400:
+                raise OtpDeliveryError(f"Twilio SMS dispatch failed: HTTP {resp.status_code}", status_code=502)
+        except OtpDeliveryError:
+            raise
+        except Exception as exc:
+            raise OtpDeliveryError(f"Twilio gateway unreachable: {exc}", status_code=502) from exc
         return None
 
 
 def get_otp_provider() -> OtpProvider:
+    if settings.otp_provider == "msg91":
+        return Msg91OtpProvider()
+    if settings.otp_provider == "2factor":
+        return TwoFactorOtpProvider()
     if settings.otp_provider == "twilio":
         return TwilioOtpProvider()
-    return ConsoleOtpProvider()
+    return UnconfiguredOtpProvider()
 
 
 class NotifyProvider(ABC):

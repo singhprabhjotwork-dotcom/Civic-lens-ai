@@ -44,7 +44,7 @@ export const CitizenPortalView: React.FC<CitizenPortalViewProps> = ({
 
   const myTickets = currentUser
     ? tickets.filter((t) => t.reporterId === currentUser.id)
-    : tickets.filter((t) => t.reporterId === "usr-cit-1");
+    : [];
 
   const awaitingSignOff = tickets.filter((t) => t.status === "fixed");
 
@@ -55,7 +55,7 @@ export const CitizenPortalView: React.FC<CitizenPortalViewProps> = ({
         : filter === "mine"
         ? currentUser
           ? t.reporterId === currentUser.id
-          : t.reporterId === "usr-cit-1"
+          : false
         : filter === "fixed"
         ? t.status === "fixed"
         : t.status === "citizen_verified";
@@ -101,7 +101,7 @@ export const CitizenPortalView: React.FC<CitizenPortalViewProps> = ({
             Citizen Dashboard &amp; Verification Feed
           </span>
           <h1 className="font-display text-3xl sm:text-4xl font-bold text-on-surface tracking-tight mt-1">
-            {currentUser ? currentUser.name : "Ward 7 Citizen Dashboard"}
+            {currentUser ? currentUser.name : "Citizen Dashboard"}
           </h1>
           <p className="text-sm text-on-surface-variant mt-1 max-w-2xl">
             Monitor your reported street issues, review live status timelines,
@@ -144,7 +144,7 @@ export const CitizenPortalView: React.FC<CitizenPortalViewProps> = ({
             {myTickets.length}
           </div>
           <span className="text-xs text-primary mt-1 block">
-            {currentUser ? "Linked to verified phone" : "Showing Aarav Sharma (+91 98110 10402)"}
+            {currentUser ? "Linked to your verified phone" : "Sign in to link your personal reports"}
           </span>
         </div>
 

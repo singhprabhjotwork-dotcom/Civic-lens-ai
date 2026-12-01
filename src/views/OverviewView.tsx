@@ -1,7 +1,13 @@
 import React, { useEffect, useRef, useState } from "react";
 import { motion } from "motion/react";
 import { LOCAL_ASSETS, STITCH_ASSETS } from "../data/initialData";
-import { ApiTicket, DepartmentScoreItem, ViewPath } from "../types/civic";
+import {
+  ApiTicket,
+  DepartmentScoreItem,
+  SessionUser,
+  UserRole,
+  ViewPath,
+} from "../types/civic";
 import { ResilientImage } from "../components/ResilientImage";
 import {
   formatRelativeTime,
@@ -10,10 +16,17 @@ import {
   statusDisplayLabel,
 } from "../lib/api";
 
+import { DetectedLocation } from "../lib/geo";
+
 interface OverviewViewProps {
+  currentUser?: SessionUser | null;
   tickets: ApiTicket[];
   scoreboard: DepartmentScoreItem[];
   onNavigate: (path: ViewPath, ticketId?: string) => void;
+  activeWardLabel: string;
+  detectedLoc: DetectedLocation | null;
+  locating: boolean;
+  onDetectLocation: () => void;
 }
 
 const DEMO_FLOW_STEPS = [
@@ -103,6 +116,7 @@ const MODULE_CARDS: Array<{
   cta: string;
   icon: string;
   tone: string;
+  roles?: UserRole[];
 }> = [
   {
     path: "overview-and-landing",
@@ -126,7 +140,7 @@ const MODULE_CARDS: Array<{
     path: "ai-camera-studio",
     title: "AI Reporting Studio",
     badge: "CAPTURE",
-    desc: "Capture or upload photos, pick exact street pin, and stream automated triage.",
+    desc: "Capture or upload photos, pick exact street pin, and receive automated triage.",
     cta: "Start Report",
     icon: "photo_camera",
     tone: "text-tertiary",
@@ -144,7 +158,7 @@ const MODULE_CARDS: Array<{
     path: "live-civic-gis-map",
     title: "Live Civic Map",
     badge: "MAP",
-    desc: "Interactive street map with 50m clusters, status filters, and heat layer toggle.",
+    desc: "Interactive India street map with 50m clusters, status filters, and heat layer toggle.",
     cta: "Open Live Map",
     icon: "map",
     tone: "text-secondary",
@@ -169,20 +183,44 @@ const MODULE_CARDS: Array<{
   },
   {
     path: "authority-operations-and-escalation",
-    title: "Authority Dashboard",
-    badge: "COMMAND",
+    title: "Officer Operations",
+    badge: "STAFF",
     desc: "Priority-ranked queue, officer assignment, escalation monitor, and ward analytics.",
-    cta: "Enter Command",
+    cta: "Open Operations",
     icon: "shield",
     tone: "text-error",
+    roles: ["officer", "senior_officer", "admin"],
+  },
+  {
+    path: "admin-dashboard",
+    title: "Super Admin Console",
+    badge: "ADMIN",
+    desc: "Authorize officers, manage municipal departments, oversee city complaints, and audit logs.",
+    cta: "Open Admin Console",
+    icon: "admin_panel_settings",
+    tone: "text-primary",
+    roles: ["admin"],
   },
 ];
 
 export const OverviewView: React.FC<OverviewViewProps> = ({
+  currentUser,
   tickets,
   scoreboard,
   onNavigate,
+  activeWardLabel,
+  detectedLoc,
+  locating,
+  onDetectLocation,
 }) => {
+  const isStaff = Boolean(
+    currentUser &&
+      ["officer", "senior_officer", "admin"].includes(currentUser.role)
+  );
+  const visibleModules = MODULE_CARDS.filter((m) => {
+    if (!m.roles) return true;
+    return Boolean(currentUser && m.roles.includes(currentUser.role));
+  });
   const [currentStep, setCurrentStep] = useState(1);
   const [isSimulating, setIsSimulating] = useState(false);
   const simTimerRef = useRef<number | null>(null);
@@ -253,11 +291,32 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
 
         <div className="relative z-10 grid grid-cols-1 lg:grid-cols-12 gap-8 items-center">
           <div className="lg:col-span-7 flex flex-col gap-4">
-            <div className="inline-flex items-center gap-2 px-4 py-1 rounded-full bg-surface-container-high w-fit shadow-sm">
-              <span className="inline-flex h-2 w-2 rounded-full bg-tertiary animate-pulse" />
-              <span className="text-[11px] font-semibold text-tertiary uppercase tracking-wider">
-                Ward 7 Civic Intelligence • Autonomous Triage
-              </span>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={onDetectLocation}
+                className="inline-flex items-center gap-2 px-4 py-1 rounded-full bg-surface-container-high hover:bg-surface-bright w-fit shadow-sm transition-colors"
+              >
+                <span className="inline-flex h-2 w-2 rounded-full bg-tertiary animate-pulse" />
+                <span className="text-[11px] font-semibold text-tertiary uppercase tracking-wider">
+                  {locating
+                    ? "Detecting Your Location..."
+                    : `${activeWardLabel}${detectedLoc ? ` (${detectedLoc.lat.toFixed(3)}, ${detectedLoc.lng.toFixed(3)})` : ""}`}
+                </span>
+                <span className={`material-symbols-outlined text-xs text-tertiary ${locating ? "animate-spin" : ""}`}>
+                  {locating ? "refresh" : "my_location"}
+                </span>
+              </button>
+              {detectedLoc?.gpsBlockedInFrame && (
+                <a
+                  href={typeof window !== "undefined" ? window.location.href : "#"}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-[11px] font-medium text-primary hover:underline"
+                >
+                  Open full tab for exact GPS →
+                </a>
+              )}
             </div>
 
             <h1 className="font-display text-4xl sm:text-5xl xl:text-[56px] font-bold text-on-surface tracking-[-0.03em] leading-[1.12]">
@@ -548,7 +607,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
               >
                 {isSimulating ? "refresh" : "play_arrow"}
               </span>
-              <span>{isSimulating ? "Simulating..." : "Play Demo Flow"}</span>
+              <span>{isSimulating ? "Simulating..." : "Play Live Workflow"}</span>
             </button>
             <button
               type="button"
@@ -556,7 +615,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                 stopSim();
                 setCurrentStep(1);
               }}
-              aria-label="Reset Demo Flow"
+              aria-label="Reset Workflow"
               className="p-2 rounded-lg text-on-surface-variant hover:text-on-surface hover:bg-surface-container-highest transition-all"
             >
               <span className="material-symbols-outlined text-base">
@@ -678,7 +737,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
           <div className="flex items-center justify-between">
             <div>
               <span className="text-[11px] text-secondary uppercase tracking-wider font-semibold">
-                Priority-Ranked Ward Queue
+                Priority-Ranked Queue (Includes Sample Indian Ward Records)
               </span>
               <h2 className="font-display text-2xl font-semibold text-on-surface tracking-tight">
                 Live Issue Feed
@@ -768,13 +827,15 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                 Public Department Scoreboard
               </h2>
             </div>
-            <button
-              type="button"
-              onClick={() => onNavigate("authority-operations-and-escalation")}
-              className="text-[13px] font-medium text-on-surface-variant hover:text-on-surface transition-colors"
-            >
-              Analytics
-            </button>
+            {isStaff && (
+              <button
+                type="button"
+                onClick={() => onNavigate("authority-operations-and-escalation")}
+                className="text-[13px] font-medium text-on-surface-variant hover:text-on-surface transition-colors"
+              >
+                Analytics
+              </button>
+            )}
           </div>
 
           <div className="p-6 rounded-2xl bg-surface-container-low shadow-xl flex flex-col gap-4">
@@ -830,12 +891,12 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
             </h2>
           </div>
           <span className="text-[11px] text-outline font-medium">
-            8 Connected Views
+            {visibleModules.length} Connected Workspaces
           </span>
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-          {MODULE_CARDS.map((mod) => (
+          {visibleModules.map((mod) => (
             <button
               key={mod.path}
               type="button"

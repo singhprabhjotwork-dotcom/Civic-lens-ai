@@ -3,6 +3,7 @@ import path from "path";
 import crypto from "crypto";
 import {
   computePriorityScore,
+  CONFIG,
   IssueType,
   SLA_ROUTING_TABLE,
   TicketLifecycleStatus,
@@ -17,6 +18,7 @@ export const db = new DatabaseSync(dbPath);
 
 export function initDatabase(): void {
   try {
+    db.exec("PRAGMA busy_timeout = 5000;");
     db.exec("PRAGMA journal_mode = WAL;");
   } catch {
     // Fallback cleanly if filesystem limits WAL mode
@@ -132,13 +134,70 @@ export function initDatabase(): void {
       consumed INTEGER NOT NULL DEFAULT 0,
       created_at TEXT NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS admin_audit_logs (
+      id TEXT PRIMARY KEY,
+      actor_id TEXT NOT NULL,
+      actor_phone TEXT NOT NULL,
+      actor_name TEXT NOT NULL,
+      action TEXT NOT NULL,
+      target_type TEXT NOT NULL,
+      target_id TEXT NOT NULL,
+      details TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
   `);
+
+  // Non-destructive additive migrations for existing databases
+  const safeMigrations = [
+    "ALTER TABLE users ADD COLUMN is_suspended INTEGER NOT NULL DEFAULT 0;",
+    "ALTER TABLE users ADD COLUMN city TEXT NOT NULL DEFAULT 'New Delhi';",
+    "ALTER TABLE tickets ADD COLUMN city TEXT NOT NULL DEFAULT 'New Delhi';",
+    "ALTER TABLE tickets ADD COLUMN remarks TEXT NOT NULL DEFAULT '';",
+  ];
+  for (const sql of safeMigrations) {
+    try {
+      db.exec(sql);
+    } catch {
+      // Column already exists
+    }
+  }
 
   const countRow = db
     .prepare("SELECT COUNT(*) as cnt FROM tickets")
     .get() as { cnt: number };
   if (countRow.cnt === 0) {
     seedInitialData();
+  }
+
+  // Remove legacy #402 / #814 suffix on seeded sample citizen names if present
+  db.prepare(
+    "UPDATE users SET name = 'Aarav Sharma' WHERE id = 'usr-cit-1' AND name LIKE '%#402%'"
+  ).run();
+  db.prepare(
+    "UPDATE users SET name = 'Ananya Verma' WHERE id = 'usr-cit-2' AND name LIKE '%#814%'"
+  ).run();
+
+  // Remove legacy dummy admin row if present so only registered ADMIN_PHONE holds Super Admin
+  db.prepare(
+    "DELETE FROM users WHERE id = 'usr-adm-1' AND phone = '+919811090001'"
+  ).run();
+
+  // Bootstrap or enforce initial Super Admin from ADMIN_PHONE (+919473342939 default)
+  const adminPhone = CONFIG.adminPhone;
+  const existingAdmin = db
+    .prepare("SELECT id, role FROM users WHERE phone = ?")
+    .get(adminPhone) as { id: string; role: string } | undefined;
+
+  if (!existingAdmin) {
+    db.prepare(
+      `INSERT INTO users (id, phone, name, role, department_id, is_suspended, city, created_at)
+       VALUES (?, ?, 'Super Administrator', 'admin', NULL, 0, 'New Delhi', ?)`
+    ).run(`usr-superadmin`, adminPhone, new Date().toISOString());
+  } else if (existingAdmin.role !== "admin") {
+    db.prepare(
+      "UPDATE users SET role = 'admin', is_suspended = 0 WHERE id = ?"
+    ).run(existingAdmin.id);
   }
 }
 
@@ -157,13 +216,12 @@ export function seedInitialData(): void {
   `);
 
   const users = [
-    ["usr-cit-1", "+919811010402", "Aarav Sharma (Citizen #402)", "citizen", null],
-    ["usr-cit-2", "+919811010814", "Ananya Verma (Citizen #814)", "citizen", null],
+    ["usr-cit-1", "+919811010402", "Aarav Sharma", "citizen", null],
+    ["usr-cit-2", "+919811010814", "Ananya Verma", "citizen", null],
     ["usr-off-1", "+919811020001", "Officer Rajesh Kumar", "officer", "dept-roads"],
     ["usr-off-2", "+919811020002", "Officer Vikram Patel", "officer", "dept-electrical"],
     ["usr-off-3", "+919811020003", "Officer Priya Nair", "officer", "dept-water"],
     ["usr-sen-1", "+919811030001", "Senior Officer Meera Deshmukh", "senior_officer", "dept-roads"],
-    ["usr-adm-1", "+919811090001", "Commissioner Siddharth Rao", "admin", null],
   ] as const;
 
   for (const [id, phone, name, role, deptId] of users) {

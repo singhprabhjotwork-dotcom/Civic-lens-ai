@@ -101,18 +101,18 @@ export const Header: React.FC<HeaderProps> = ({
         <button
           type="button"
           onClick={onDetectLocation}
-          title="Click to detect your current Indian location"
-          className="hidden xl:flex items-center gap-2 px-3 py-1 rounded-full bg-surface-container-high/60 hover:bg-surface-container-high transition-colors"
+          title="Click to detect your current location"
+          className="flex items-center gap-1.5 sm:gap-2 px-2.5 sm:px-3 py-1 rounded-full bg-surface-container-high/70 hover:bg-surface-container-high transition-colors max-w-[200px] sm:max-w-xs"
         >
-          <span className="relative flex h-2 w-2">
+          <span className="relative flex h-2 w-2 shrink-0">
             <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-tertiary opacity-75" />
             <span className="relative inline-flex rounded-full h-2 w-2 bg-tertiary" />
           </span>
-          <span className="text-[11px] font-medium text-on-surface-variant whitespace-nowrap">
-            {locating ? "Detecting location..." : `${activeWardLabel} • India Civic Network`}
+          <span className="text-[11px] font-medium text-on-surface-variant truncate">
+            {locating ? "Detecting..." : activeWardLabel}
           </span>
-          <span className="material-symbols-outlined text-xs text-tertiary">
-            my_location
+          <span className={`material-symbols-outlined text-xs text-tertiary shrink-0 ${locating ? "animate-spin" : ""}`}>
+            {locating ? "refresh" : "my_location"}
           </span>
         </button>
       </div>

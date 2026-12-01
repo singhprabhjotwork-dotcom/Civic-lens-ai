@@ -75,17 +75,11 @@ export const LeafletMap: React.FC<LeafletMapProps> = ({
       ? [userLocation.lat, userLocation.lng]
       : [28.6315, 77.2167];
 
-    const indiaBounds = L.latLngBounds(
-      L.latLng(6.4, 68.0),
-      L.latLng(37.2, 97.5)
-    );
-
     const map = L.map(containerRef.current, {
       center: initialCenter,
-      zoom: draggablePin ? 16 : 14,
-      minZoom: 4,
+      zoom: draggablePin ? 16 : userLocation ? 14 : 13,
+      minZoom: 3,
       maxZoom: 19,
-      maxBounds: indiaBounds.pad(0.25),
       zoomControl: true,
       attributionControl: false,
     });
@@ -182,9 +176,10 @@ export const LeafletMap: React.FC<LeafletMapProps> = ({
         timeout: 6000,
         maximumAge: 15000,
       },
-      onLocationError: () => {
+      onLocationError: (err) => {
         locateCtrl.stop();
-        detectNetworkFallbackLocation().then((loc) => {
+        const blocked = (err as unknown as { code?: number })?.code === 1;
+        detectNetworkFallbackLocation(blocked).then((loc) => {
           map.flyTo([loc.lat, loc.lng], 14, { duration: 0.8 });
           if (pinMarkerRef.current) {
             pinMarkerRef.current.setLatLng([loc.lat, loc.lng]);
@@ -338,13 +333,13 @@ export const LeafletMap: React.FC<LeafletMapProps> = ({
 
     if (!userMarkerRef.current) {
       userMarkerRef.current = L.circleMarker([userLocation.lat, userLocation.lng], {
-        radius: 8,
+        radius: 9,
         color: "#ffffff",
-        weight: 2.5,
+        weight: 3,
         fillColor: "#4edea3",
         fillOpacity: 1,
       })
-        .bindTooltip("Your Detected Location", { direction: "top" })
+        .bindTooltip("Your Current Location", { direction: "top", permanent: false })
         .addTo(map);
     } else {
       userMarkerRef.current.setLatLng([userLocation.lat, userLocation.lng]);

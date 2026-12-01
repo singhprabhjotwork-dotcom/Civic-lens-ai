@@ -1,6 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
 import { motion } from "motion/react";
-import { LOCAL_ASSETS } from "../data/initialData";
 import { IssueType, VisionDraftPayload } from "../types/civic";
 import { LeafletMap } from "../components/LeafletMap";
 import { issueTypeLabel } from "../lib/api";
@@ -15,35 +14,12 @@ import {
 interface AiCameraStudioViewProps {
   onSendToComplaint: (draft: VisionDraftPayload) => void;
   userLocation?: { lat: number; lng: number; accuracyMeters?: number | null } | null;
+  detectedLoc?: DetectedLocation | null;
   onLocationResolved?: (loc: DetectedLocation) => void;
 }
 
-const SAMPLE_CAPTURES = [
-  {
-    id: "sample-pothole",
-    label: "Janpath Marg Roadway Fracture",
-    address: "Janpath Marg & Outer Circle, Connaught Place",
-    lat: 28.6315,
-    lng: 77.2167,
-    path: LOCAL_ASSETS.potholeBefore,
-  },
-  {
-    id: "sample-drain",
-    label: "Barakhamba Rd Storm Drain",
-    address: "Barakhamba Road & Metro Gate 2",
-    lat: 28.6304,
-    lng: 77.2241,
-    path: LOCAL_ASSETS.stormDrain,
-  },
-  {
-    id: "sample-transformer",
-    label: "Baba Kharak Singh Marg Pole",
-    address: "Baba Kharak Singh Marg Sub-Station",
-    lat: 28.6295,
-    lng: 77.2122,
-    path: LOCAL_ASSETS.transformerSpark,
-  },
-];
+const DEFAULT_PIN = { lat: 28.6315, lng: 77.2167 };
+const DEFAULT_ADDRESS = "Janpath Marg & Outer Circle, Connaught Place";
 
 const MANUAL_TYPES: IssueType[] = [
   "pothole",
@@ -57,22 +33,29 @@ const MANUAL_TYPES: IssueType[] = [
 export const AiCameraStudioView: React.FC<AiCameraStudioViewProps> = ({
   onSendToComplaint,
   userLocation = null,
+  detectedLoc = null,
   onLocationResolved,
 }) => {
-  const [selectedSample, setSelectedSample] = useState(SAMPLE_CAPTURES[0]);
   const [uploadedPreview, setUploadedPreview] = useState<string | null>(null);
   const [uploadedBase64, setUploadedBase64] = useState<string | null>(null);
   const [uploadedMime, setUploadedMime] = useState<string>("image/jpeg");
 
   const [pin, setPin] = useState<{ lat: number; lng: number }>({
-    lat: userLocation?.lat ?? SAMPLE_CAPTURES[0].lat,
-    lng: userLocation?.lng ?? SAMPLE_CAPTURES[0].lng,
+    lat: userLocation?.lat ?? DEFAULT_PIN.lat,
+    lng: userLocation?.lng ?? DEFAULT_PIN.lng,
   });
-  const [address, setAddress] = useState(SAMPLE_CAPTURES[0].address);
+  const [address, setAddress] = useState(
+    detectedLoc?.address || DEFAULT_ADDRESS
+  );
   const [notes, setNotes] = useState(
     "Street hazard observed near pedestrian crossing."
   );
-  const [geoStatus, setGeoStatus] = useState<string | null>(null);
+  const [geoStatus, setGeoStatus] = useState<string | null>(
+    detectedLoc?.statusMessage || null
+  );
+  const [gpsBlocked, setGpsBlocked] = useState<boolean>(
+    Boolean(detectedLoc?.gpsBlockedInFrame)
+  );
   const [locating, setLocating] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [searchResults, setSearchResults] = useState<SearchGeoResult[]>([]);
@@ -83,6 +66,7 @@ export const AiCameraStudioView: React.FC<AiCameraStudioViewProps> = ({
     zoom?: number;
     seq: number;
   } | null>(null);
+  const userTouchedPinRef = useRef(false);
 
   const [cameraActive, setCameraActive] = useState(false);
   const [cameraError, setCameraError] = useState<string | null>(null);
@@ -100,6 +84,19 @@ export const AiCameraStudioView: React.FC<AiCameraStudioViewProps> = ({
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
+    if (
+      detectedLoc &&
+      !userTouchedPinRef.current &&
+      (detectedLoc.source === "gps" || detectedLoc.source === "network")
+    ) {
+      setPin({ lat: detectedLoc.lat, lng: detectedLoc.lng });
+      setAddress(detectedLoc.address);
+      setGeoStatus(detectedLoc.statusMessage);
+      setGpsBlocked(Boolean(detectedLoc.gpsBlockedInFrame));
+    }
+  }, [detectedLoc]);
+
+  useEffect(() => {
     return () => {
       streamRef.current?.getTracks().forEach((t) => t.stop());
     };
@@ -115,7 +112,7 @@ export const AiCameraStudioView: React.FC<AiCameraStudioViewProps> = ({
     setCameraError(null);
     if (!navigator.mediaDevices?.getUserMedia) {
       setCameraError(
-        "Camera capture is unavailable in this browser. Upload a photo or choose a sample below."
+        "Camera capture is unavailable in this browser. Please upload a photo from your device."
       );
       return;
     }
@@ -130,7 +127,7 @@ export const AiCameraStudioView: React.FC<AiCameraStudioViewProps> = ({
       }, 60);
     } catch {
       setCameraError(
-        "Camera access was declined or unavailable. Upload a photo or select a sample capture."
+        "Camera access was declined or unavailable. Please upload a photo from your device."
       );
     }
   };
@@ -173,9 +170,11 @@ export const AiCameraStudioView: React.FC<AiCameraStudioViewProps> = ({
     setGeoStatus("Detecting your current location (GPS & network fallback)...");
     try {
       const loc = await detectCurrentLocation();
+      userTouchedPinRef.current = true;
       setPin({ lat: loc.lat, lng: loc.lng });
       setAddress(loc.address);
       setGeoStatus(loc.statusMessage);
+      setGpsBlocked(Boolean(loc.gpsBlockedInFrame));
       setCenterSeq((prev) => ({
         lat: loc.lat,
         lng: loc.lng,
@@ -204,6 +203,10 @@ export const AiCameraStudioView: React.FC<AiCameraStudioViewProps> = ({
   };
 
   const handleStreamedAnalyze = async () => {
+    if (!uploadedBase64) {
+      setAnalysisError("Please capture or upload a street photo before running analysis.");
+      return;
+    }
     setAnalyzing(true);
     setAnalysisError(null);
     setProgressLog(["Connecting to Civic Vision pipeline..."]);
@@ -216,9 +219,8 @@ export const AiCameraStudioView: React.FC<AiCameraStudioViewProps> = ({
           "X-Requested-With": "CivicLensApp",
         },
         body: JSON.stringify({
-          imageBase64: uploadedBase64 || undefined,
+          imageBase64: uploadedBase64,
           mimeType: uploadedMime,
-          sampleImagePath: !uploadedBase64 ? selectedSample.path : undefined,
           address,
           notes,
           lat: pin.lat,
@@ -261,7 +263,7 @@ export const AiCameraStudioView: React.FC<AiCameraStudioViewProps> = ({
               lat: pin.lat,
               lng: pin.lng,
               address,
-              photoPreviewUrl: uploadedPreview || selectedSample.path,
+              photoPreviewUrl: uploadedPreview || "",
               photoBase64: uploadedBase64 || undefined,
               mimeType: uploadedMime,
             };
@@ -326,7 +328,7 @@ export const AiCameraStudioView: React.FC<AiCameraStudioViewProps> = ({
       lat: pin.lat,
       lng: pin.lng,
       address,
-      photoPreviewUrl: uploadedPreview || selectedSample.path,
+      photoPreviewUrl: uploadedPreview || "",
       photoBase64: uploadedBase64 || undefined,
       mimeType: uploadedMime,
       nearbyMatch: result?.nearbyMatch || null,
@@ -407,7 +409,7 @@ export const AiCameraStudioView: React.FC<AiCameraStudioViewProps> = ({
         {/* Left: Photo + Draggable Map Pin (7 cols) */}
         <div className="lg:col-span-7 flex flex-col gap-6">
           <div className="p-4 rounded-2xl bg-surface-container-low shadow-xl flex flex-col gap-4">
-            <div className="relative w-full h-72 sm:h-80 rounded-xl overflow-hidden bg-surface-container-lowest">
+            <div className="relative w-full h-72 sm:h-80 rounded-xl overflow-hidden bg-surface-container-lowest border border-outline-variant/25">
               {cameraActive ? (
                 <video
                   ref={videoRef}
@@ -416,53 +418,46 @@ export const AiCameraStudioView: React.FC<AiCameraStudioViewProps> = ({
                   muted
                   className="w-full h-full object-cover"
                 />
-              ) : (
+              ) : uploadedPreview ? (
                 <img
-                  src={uploadedPreview || selectedSample.path}
+                  src={uploadedPreview}
                   alt="Civic issue inspection photo"
                   className="w-full h-full object-cover"
                 />
+              ) : (
+                <div className="w-full h-full flex flex-col items-center justify-center gap-3 p-6 text-center">
+                  <span className="material-symbols-outlined text-4xl text-primary">
+                    add_a_photo
+                  </span>
+                  <div>
+                    <div className="font-display text-base font-semibold text-on-surface">
+                      Capture or Upload Issue Photo
+                    </div>
+                    <p className="text-xs text-on-surface-variant mt-1 max-w-sm">
+                      Take a photo with your camera or upload an image from your device to run automated severity &amp; hazard detection.
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2.5 pt-1">
+                    <button
+                      type="button"
+                      onClick={startCamera}
+                      className="px-3.5 py-2 rounded-xl bg-surface-container-high hover:bg-surface-bright text-xs font-semibold text-on-surface"
+                    >
+                      Open Camera
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => fileInputRef.current?.click()}
+                      className="px-3.5 py-2 rounded-xl bg-primary-container text-on-primary-container text-xs font-semibold"
+                    >
+                      Upload Photo
+                    </button>
+                  </div>
+                </div>
               )}
               <div className="absolute bottom-3 left-3 px-2.5 py-1 rounded bg-surface-container-lowest/85 text-[11px] font-mono text-tertiary">
                 GPS: {pin.lat.toFixed(5)}, {pin.lng.toFixed(5)}
               </div>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-              {SAMPLE_CAPTURES.map((s) => (
-                <button
-                  key={s.id}
-                  type="button"
-                  onClick={() => {
-                    stopCamera();
-                    setSelectedSample(s);
-                    setUploadedPreview(null);
-                    setUploadedBase64(null);
-                    setPin({ lat: s.lat, lng: s.lng });
-                    setAddress(s.address);
-                    setResult(null);
-                  }}
-                  className={`p-2 rounded-xl flex items-center gap-2.5 text-left transition-all ${
-                    !uploadedPreview && selectedSample.id === s.id
-                      ? "bg-surface-container-high ring-1 ring-primary/50"
-                      : "bg-surface-container hover:bg-surface-container-high/60"
-                  }`}
-                >
-                  <img
-                    src={s.path}
-                    alt={s.label}
-                    className="w-11 h-9 rounded-lg object-cover shrink-0"
-                  />
-                  <div className="min-w-0">
-                    <div className="text-xs font-semibold text-on-surface truncate">
-                      {s.label}
-                    </div>
-                    <div className="text-[11px] text-outline truncate">
-                      {s.address}
-                    </div>
-                  </div>
-                </button>
-              ))}
             </div>
           </div>
 
@@ -561,18 +556,37 @@ export const AiCameraStudioView: React.FC<AiCameraStudioViewProps> = ({
               ))}
             </div>
 
-            {geoStatus && <p className="text-xs text-tertiary">{geoStatus}</p>}
+            {geoStatus && (
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-tertiary">
+                <span>{geoStatus}</span>
+                {gpsBlocked && (
+                  <a
+                    href={typeof window !== "undefined" ? window.location.href : "#"}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="text-primary font-semibold hover:underline whitespace-nowrap"
+                  >
+                    Open Full Tab for GPS ↗
+                  </a>
+                )}
+              </div>
+            )}
             <LeafletMap
               draggablePin={pin}
-              onPinMove={(lat, lng) => setPin({ lat, lng })}
+              onPinMove={(lat, lng) => {
+                userTouchedPinRef.current = true;
+                setPin({ lat, lng });
+              }}
               onAddressResolved={(resolvedAddr, wardLabel) => {
                 setAddress(resolvedAddr);
                 setGeoStatus(`Pin updated • ${wardLabel}`);
               }}
               onDetectedLocation={(loc) => {
+                userTouchedPinRef.current = true;
                 setPin({ lat: loc.lat, lng: loc.lng });
                 setAddress(loc.address);
                 setGeoStatus(loc.statusMessage);
+                setGpsBlocked(Boolean(loc.gpsBlockedInFrame));
                 onLocationResolved?.(loc);
               }}
               userLocation={userLocation}

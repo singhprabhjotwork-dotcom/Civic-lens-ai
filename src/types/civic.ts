@@ -6,7 +6,8 @@ export type ViewPath =
   | "live-civic-gis-map"
   | "ticket-tracker-and-timeline"
   | "ai-verification-studio"
-  | "authority-operations-and-escalation";
+  | "authority-operations-and-escalation"
+  | "admin-dashboard";
 
 export type IssueType =
   | "pothole"
@@ -32,12 +33,15 @@ export interface SessionUser {
   name: string;
   role: UserRole;
   departmentId: string | null;
+  city?: string;
 }
 
 export interface ApiTicket {
   id: string;
   code: string;
   ward: string;
+  city?: string;
+  remarks?: string;
   issueType: IssueType;
   title: string;
   shortDescription: string;
@@ -73,6 +77,67 @@ export interface ApiTicket {
   createdAt: string;
   updatedAt: string;
   verifiedAt: string | null;
+}
+
+export interface AdminUserItem {
+  id: string;
+  phone: string;
+  name: string;
+  role: UserRole;
+  departmentId: string | null;
+  departmentName: string | null;
+  isSuspended: boolean;
+  city: string;
+  createdAt: string;
+  ticketsReported: number;
+  ticketsAssigned: number;
+  isPrimarySuperAdmin: boolean;
+}
+
+export interface AdminDepartmentItem {
+  id: string;
+  name: string;
+  ward: string;
+  headOfficerId: string | null;
+  slaTargetHours: number;
+  totalTickets: number;
+  openTickets: number;
+  officersCount: number;
+}
+
+export interface AdminOverviewPayload {
+  stats: {
+    totalCitizens: number;
+    totalOfficers: number;
+    totalAdmins: number;
+    suspendedUsers: number;
+    totalDepartments: number;
+    totalComplaints: number;
+    pendingComplaints: number;
+    resolvedComplaints: number;
+    highPriorityComplaints: number;
+    overdueComplaints: number;
+  };
+  byPriority: Array<{ level: string; count: number }>;
+  byCity: Array<{ city: string; count: number }>;
+  auditLogs: Array<{
+    id: string;
+    actorName: string;
+    actorPhoneMasked: string;
+    action: string;
+    targetType: string;
+    targetId: string;
+    details: string;
+    createdAt: string;
+  }>;
+  recentEvents: Array<{
+    id: string;
+    ticketId: string;
+    toStatus: string;
+    actorLabel: string;
+    note: string;
+    createdAt: string;
+  }>;
 }
 
 export interface TicketEventItem {

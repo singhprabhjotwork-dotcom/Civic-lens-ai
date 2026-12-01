@@ -1,5 +1,5 @@
 import React from "react";
-import { ViewPath } from "../types/civic";
+import { SessionUser, ViewPath } from "../types/civic";
 
 interface SidebarProps {
   activePath: ViewPath;
@@ -7,10 +7,30 @@ interface SidebarProps {
   verifiedRate: string;
   mobileOpen: boolean;
   onCloseMobile: () => void;
+  currentUser: SessionUser | null;
 }
 
-const SIDEBAR_ITEMS: Array<{ path: ViewPath; label: string; icon: string }> = [
+interface SidebarItem {
+  path: ViewPath;
+  label: string;
+  icon: string;
+  roles?: Array<"citizen" | "officer" | "senior_officer" | "admin">;
+}
+
+const SIDEBAR_ITEMS: SidebarItem[] = [
   { path: "overview-and-landing", label: "Overview & Landing", icon: "dashboard" },
+  {
+    path: "admin-dashboard",
+    label: "Super Admin Console",
+    icon: "admin_panel_settings",
+    roles: ["admin"],
+  },
+  {
+    path: "authority-operations-and-escalation",
+    label: "Officer Operations",
+    icon: "shield",
+    roles: ["officer", "senior_officer", "admin"],
+  },
   { path: "citizen-portal-and-dashboard", label: "Citizen Dashboard", icon: "person" },
   { path: "ai-camera-studio", label: "AI Reporting Studio", icon: "photo_camera" },
   {
@@ -21,11 +41,6 @@ const SIDEBAR_ITEMS: Array<{ path: ViewPath; label: string; icon: string }> = [
   { path: "live-civic-gis-map", label: "Live Civic Map", icon: "map" },
   { path: "ticket-tracker-and-timeline", label: "Complaint Tracking", icon: "timeline" },
   { path: "ai-verification-studio", label: "AI Verification", icon: "flaky" },
-  {
-    path: "authority-operations-and-escalation",
-    label: "Authority Dashboard",
-    icon: "shield",
-  },
 ];
 
 export const Sidebar: React.FC<SidebarProps> = ({
@@ -34,11 +49,17 @@ export const Sidebar: React.FC<SidebarProps> = ({
   verifiedRate,
   mobileOpen,
   onCloseMobile,
+  currentUser,
 }) => {
   const handleNav = (path: ViewPath) => {
     onNavigate(path);
     onCloseMobile();
   };
+
+  const visibleItems = SIDEBAR_ITEMS.filter((item) => {
+    if (!item.roles) return true;
+    return Boolean(currentUser && item.roles.includes(currentUser.role));
+  });
 
   return (
     <>
@@ -56,14 +77,19 @@ export const Sidebar: React.FC<SidebarProps> = ({
         }`}
       >
         <div className="flex flex-col gap-4 px-2">
-          <div className="px-3">
+          <div className="px-3 flex items-center justify-between">
             <span className="text-[11px] font-semibold uppercase tracking-wider text-outline">
               Core Navigation
             </span>
+            {currentUser && (
+              <span className="text-[10px] font-mono uppercase text-primary">
+                {currentUser.role.replace("_", " ")}
+              </span>
+            )}
           </div>
 
           <nav className="flex flex-col gap-1" aria-label="Core Navigation">
-            {SIDEBAR_ITEMS.map((item) => {
+            {visibleItems.map((item) => {
               const isActive = activePath === item.path;
               return (
                 <button

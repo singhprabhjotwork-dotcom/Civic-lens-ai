@@ -9,15 +9,30 @@ import {
   VisionDraftPayload,
 } from "../types/civic";
 import { apiJson, issueTypeLabel } from "../lib/api";
+import { DetectedLocation } from "../lib/geo";
 
 interface ComplaintGeneratorViewProps {
   currentUser: SessionUser | null;
   tickets: ApiTicket[];
   prefill: VisionDraftPayload | null;
+  detectedLoc?: DetectedLocation | null;
+  activeWardLabel?: string;
   onOpenAuth: () => void;
   onTicketSubmitted: (ticket: ApiTicket, merged: boolean) => void;
   onNavigate: (path: ViewPath, ticketId?: string) => void;
 }
+
+const INDIAN_CITIES = [
+  "New Delhi",
+  "Faridabad",
+  "Gurugram",
+  "Noida",
+  "Jaipur",
+  "Chandigarh",
+  "Mumbai",
+  "Bengaluru",
+  "Other",
+];
 
 const SLA_TABLE: Record<
   IssueType,
@@ -51,6 +66,8 @@ export const ComplaintGeneratorView: React.FC<ComplaintGeneratorViewProps> = ({
   currentUser,
   tickets,
   prefill,
+  detectedLoc,
+  activeWardLabel,
   onOpenAuth,
   onTicketSubmitted,
   onNavigate,
@@ -61,11 +78,24 @@ export const ComplaintGeneratorView: React.FC<ComplaintGeneratorViewProps> = ({
   const [title, setTitle] = useState(
     prefill?.title || "Pothole & Roadway Hazard"
   );
+  const [city, setCity] = useState<string>(
+    detectedLoc?.city && INDIAN_CITIES.includes(detectedLoc.city)
+      ? detectedLoc.city
+      : detectedLoc?.city || "New Delhi"
+  );
+  const [ward, setWard] = useState<string>(
+    activeWardLabel || detectedLoc?.wardLabel || "Ward 7 - Central Delhi"
+  );
+  const [pincode, setPincode] = useState<string>("");
   const [address, setAddress] = useState(
     prefill?.address || "Janpath Marg & Outer Circle, Connaught Place"
   );
-  const [lat, setLat] = useState<number>(prefill?.lat || 28.6315);
-  const [lng, setLng] = useState<number>(prefill?.lng || 77.2167);
+  const [lat, setLat] = useState<number>(
+    prefill?.lat || detectedLoc?.lat || 28.6315
+  );
+  const [lng, setLng] = useState<number>(
+    prefill?.lng || detectedLoc?.lng || 77.2167
+  );
   const [severity, setSeverity] = useState<number>(prefill?.severity || 4);
   const [sensitiveSite, setSensitiveSite] = useState<boolean>(
     prefill?.sensitiveSiteVisible || false
@@ -76,7 +106,7 @@ export const ComplaintGeneratorView: React.FC<ComplaintGeneratorViewProps> = ({
   );
   const [complaintDraft, setComplaintDraft] = useState(
     prefill?.complaintDraft ||
-      `To: Public Works & Roads — Ward 7 Operations\nSubject: Citizen Hazard Report at Janpath Marg & Outer Circle\nAssessment: Deep roadway defect posing safety hazard to commuters.\nAction Requested: Dispatch field crew within SLA window and upload after-repair proof.`
+      `To: Public Works & Roads — Municipal Operations\nSubject: Citizen Hazard Report\nAssessment: Deep roadway defect posing safety hazard to commuters.\nAction Requested: Dispatch field crew within SLA window and upload after-repair proof.`
   );
 
   const [submitting, setSubmitting] = useState(false);
@@ -106,15 +136,23 @@ export const ComplaintGeneratorView: React.FC<ComplaintGeneratorViewProps> = ({
     (duplicateCandidate ? duplicateCandidate.ticket.reportsCount + 1 : 1) * 3 +
     (sensitiveSite ? 15 : 0);
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const submitComplaint = async () => {
     if (!currentUser) {
       onOpenAuth();
+      return;
+    }
+    const cleanPin = pincode.replace(/\D/g, "").slice(0, 6);
+    if (pincode.trim() && cleanPin.length !== 6) {
+      setSubmitErr("Please enter a valid 6-digit Indian PIN code or leave it blank.");
       return;
     }
     setSubmitting(true);
     setSubmitErr(null);
     try {
+      const fullAddress =
+        cleanPin && !address.includes(cleanPin)
+          ? `${address.trim()}, PIN ${cleanPin}`
+          : address.trim();
       const res = await apiJson<{
         merged: boolean;
         distanceMeters: number | null;
@@ -123,16 +161,18 @@ export const ComplaintGeneratorView: React.FC<ComplaintGeneratorViewProps> = ({
         method: "POST",
         body: JSON.stringify({
           issueType,
-          title,
-          shortDescription: shortDesc,
-          complaintDraft,
+          title: title.trim(),
+          shortDescription: shortDesc.trim(),
+          complaintDraft: complaintDraft.trim(),
           aiReason: prefill?.reason || "Submitted via Complaint Generator.",
           severity,
           confidence: prefill?.confidence || 90,
           sensitiveSiteVisible: sensitiveSite,
-          lat,
-          lng,
-          address,
+          lat: Number.isFinite(lat) ? lat : 28.6315,
+          lng: Number.isFinite(lng) ? lng : 77.2167,
+          address: fullAddress,
+          ward: ward.trim() || "Ward 7 - Central Delhi",
+          city: city.trim() || "New Delhi",
           photoBase64: prefill?.photoBase64,
           mimeType: prefill?.mimeType,
           existingPhotoUrl:
@@ -143,11 +183,18 @@ export const ComplaintGeneratorView: React.FC<ComplaintGeneratorViewProps> = ({
       onTicketSubmitted(res.ticket, res.merged);
     } catch (err) {
       setSubmitErr(
-        err instanceof Error ? err.message : "Could not submit report."
+        err instanceof Error
+          ? err.message
+          : "Could not submit report. Your form inputs have been preserved."
       );
     } finally {
       setSubmitting(false);
     }
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await submitComplaint();
   };
 
   return (
@@ -265,6 +312,51 @@ export const ComplaintGeneratorView: React.FC<ComplaintGeneratorViewProps> = ({
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div>
+              <label className="block text-xs font-medium text-on-surface-variant mb-1.5">
+                City / Municipality
+              </label>
+              <select
+                value={INDIAN_CITIES.includes(city) ? city : "Other"}
+                onChange={(e) => setCity(e.target.value)}
+                className="w-full px-3.5 py-2.5 rounded-xl bg-surface-container-lowest border border-outline-variant/30 text-sm text-on-surface"
+              >
+                {INDIAN_CITIES.map((c) => (
+                  <option key={c} value={c}>
+                    {c}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-on-surface-variant mb-1.5">
+                Municipal Ward / Zone
+              </label>
+              <input
+                type="text"
+                value={ward}
+                onChange={(e) => setWard(e.target.value)}
+                placeholder="e.g. Ward 7 - Central Delhi"
+                className="w-full px-3.5 py-2.5 rounded-xl bg-surface-container-lowest border border-outline-variant/30 text-sm text-on-surface"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-on-surface-variant mb-1.5">
+                PIN Code (Optional)
+              </label>
+              <input
+                type="text"
+                inputMode="numeric"
+                maxLength={6}
+                value={pincode}
+                onChange={(e) => setPincode(e.target.value.replace(/\D/g, ""))}
+                placeholder="e.g. 110001"
+                className="w-full px-3.5 py-2.5 rounded-xl bg-surface-container-lowest border border-outline-variant/30 text-sm font-mono text-on-surface"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
             <div className="sm:col-span-1">
               <label className="block text-xs font-medium text-on-surface-variant mb-1.5">
                 Street Address
@@ -359,7 +451,19 @@ export const ComplaintGeneratorView: React.FC<ComplaintGeneratorViewProps> = ({
             />
           </div>
 
-          {submitErr && <p className="text-xs text-error">{submitErr}</p>}
+          {submitErr && (
+            <div className="p-3.5 rounded-xl bg-error-container/30 border border-error/40 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-error">
+              <span>{submitErr}</span>
+              <button
+                type="button"
+                disabled={submitting}
+                onClick={submitComplaint}
+                className="px-3 py-1.5 rounded-lg bg-error text-on-error font-semibold whitespace-nowrap w-fit"
+              >
+                Retry Submit
+              </button>
+            </div>
+          )}
 
           <div className="flex items-center justify-between gap-4 pt-2">
             <div className="text-xs text-on-surface-variant">

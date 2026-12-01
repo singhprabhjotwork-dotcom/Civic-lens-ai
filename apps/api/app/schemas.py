@@ -56,8 +56,11 @@ class VerifyDecisionIn(BaseModel):
 
 class RequestOtpIn(BaseModel):
     phone: str = Field(min_length=7, max_length=20)
+    loginPortal: Optional[Literal["citizen", "officer", "senior_officer", "admin"]] = None
 
 
 class VerifyOtpIn(BaseModel):
     phone: str = Field(min_length=7, max_length=20)
     code: str = Field(pattern=r"^\d{6}$")
+    name: Optional[str] = Field(default=None, max_length=80)
+    loginPortal: Optional[Literal["citizen", "officer", "senior_officer", "admin"]] = None

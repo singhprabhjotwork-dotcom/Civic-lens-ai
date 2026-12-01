@@ -30,6 +30,7 @@ interface LiveGisMapViewProps {
   onNavigate: (path: ViewPath, ticketId?: string) => void;
   activeWardLabel: string;
   userLocation?: { lat: number; lng: number; accuracyMeters?: number | null } | null;
+  detectedLoc?: DetectedLocation | null;
   onLocationResolved?: (loc: DetectedLocation) => void;
 }
 
@@ -68,6 +69,7 @@ export const LiveGisMapView: React.FC<LiveGisMapViewProps> = ({
   onNavigate,
   activeWardLabel,
   userLocation: externalUserLocation = null,
+  detectedLoc = null,
   onLocationResolved,
 }) => {
   const [typeFilter, setTypeFilter] = useState<"all" | IssueType>("all");
@@ -82,7 +84,12 @@ export const LiveGisMapView: React.FC<LiveGisMapViewProps> = ({
     accuracyMeters?: number | null;
   } | null>(externalUserLocation);
   const [locating, setLocating] = useState(false);
-  const [locMsg, setLocMsg] = useState<string | null>(null);
+  const [locMsg, setLocMsg] = useState<string | null>(
+    detectedLoc?.statusMessage || null
+  );
+  const [gpsBlocked, setGpsBlocked] = useState<boolean>(
+    Boolean(detectedLoc?.gpsBlockedInFrame)
+  );
   const [searchQuery, setSearchQuery] = useState("");
   const [searchResults, setSearchResults] = useState<SearchGeoResult[]>([]);
   const [searching, setSearching] = useState(false);
@@ -94,6 +101,8 @@ export const LiveGisMapView: React.FC<LiveGisMapViewProps> = ({
   } | null>(null);
 
   const effectiveUserLocation = localUserLocation || externalUserLocation;
+  const effectiveLocMsg = locMsg || detectedLoc?.statusMessage || null;
+  const effectiveGpsBlocked = gpsBlocked || Boolean(detectedLoc?.gpsBlockedInFrame);
 
   const handleCenterMyLocation = async () => {
     setLocating(true);
@@ -106,6 +115,7 @@ export const LiveGisMapView: React.FC<LiveGisMapViewProps> = ({
         accuracyMeters: loc.accuracyMeters,
       });
       setLocMsg(loc.statusMessage);
+      setGpsBlocked(Boolean(loc.gpsBlockedInFrame));
       onLocationResolved?.(loc);
     } finally {
       setLocating(false);
@@ -389,8 +399,20 @@ export const LiveGisMapView: React.FC<LiveGisMapViewProps> = ({
             </div>
           </div>
 
-          {locMsg && (
-            <div className="text-xs font-mono text-tertiary">{locMsg}</div>
+          {effectiveLocMsg && (
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-mono text-tertiary">
+              <span>{effectiveLocMsg}</span>
+              {effectiveGpsBlocked && (
+                <a
+                  href={typeof window !== "undefined" ? window.location.href : "#"}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="font-sans text-primary font-semibold hover:underline whitespace-nowrap"
+                >
+                  Open Full Tab for Exact GPS ↗
+                </a>
+              )}
+            </div>
           )}
 
           <LeafletMap
@@ -408,6 +430,7 @@ export const LiveGisMapView: React.FC<LiveGisMapViewProps> = ({
                 accuracyMeters: loc.accuracyMeters,
               });
               setLocMsg(loc.statusMessage);
+              setGpsBlocked(Boolean(loc.gpsBlockedInFrame));
               onLocationResolved?.(loc);
             }}
             heightClass="h-[520px]"
