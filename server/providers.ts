@@ -2,8 +2,8 @@ import crypto from "crypto";
 import fs from "fs";
 import path from "path";
 import { GoogleGenAI, Type } from "@google/genai";
-import { CONFIG, IssueType } from "./config";
-import { db } from "./db";
+import { CONFIG, IssueType } from "./config.ts";
+import { db } from "./db.ts";
 
 // ============================================================================
 // 1. Storage Provider (LocalDisk with EXIF stripping + S3 Pilot Interface)
