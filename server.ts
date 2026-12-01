@@ -16,8 +16,8 @@ import {
   UserRole,
   VALID_LIFECYCLE_TRANSITIONS,
   validateIndianPhone,
-} from "./server/config";
-import { db, initDatabase } from "./server/db";
+} from "./server/config.ts";
+import { db, initDatabase } from "./server/db.ts";
 import {
   analyzeCivicPhoto,
   compareBeforeAfterPhotos,
@@ -25,7 +25,7 @@ import {
   OtpDeliveryError,
   otpProvider,
   storageProvider,
-} from "./server/providers";
+} from "./server/providers.ts";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
